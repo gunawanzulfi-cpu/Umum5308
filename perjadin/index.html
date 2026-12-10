@@ -2735,6 +2735,10 @@ async function loadState() {
     state.reports = data.reports || [];
     state.users   = Array.isArray(data.users) ? data.users : [];
     if (data.me && currentUser && currentUser.portal) currentUser.nip = data.me.nip || '';
+    if (!data.me && currentUser && currentUser.portal) {
+      state.users = [];
+      toast('Server PERJADIN belum memakai versi Portal. Pasang Apps Script versi Portal lalu deploy versi baru.', 'error');
+    }
     usersLoaded   = true;
 
     // === MIGRASI satu kali: kalau server belum punya akun tapi cache lokal

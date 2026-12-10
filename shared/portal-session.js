@@ -62,6 +62,11 @@
       throw Object.assign(new Error('Server memberi respons yang tidak dikenali.'), { code: 'BAD_RESPONSE' });
     }
     if (envelope.ok) return envelope.data;
+    if (!envelope.error && (envelope.code || envelope.message)) {
+      // Format lama {ok,code,message}: backend aplikasi belum diperbarui ke versi Portal.
+      throw Object.assign(new Error('Server aplikasi ini belum memakai versi Portal (' + (envelope.code || 'format lama') +
+        '). Pasang berkas Apps Script versi Portal lalu deploy versi baru.'), { code: 'BACKEND_LAMA' });
+    }
     const error = new Error(envelope.error && envelope.error.message || 'Permintaan gagal.');
     error.code = envelope.error && envelope.error.code;
     throw error;
@@ -150,6 +155,17 @@
     }
   }
 
+  /** Membangunkan backend aplikasi di latar belakang (paling sering tiap 5 menit) agar membuka menu lebih cepat. */
+  function warm(urls) {
+    const key = 'portal-terpadu:warm';
+    const last = Number(sessionStorage.getItem(key) || 0);
+    if (Date.now() - last < 5 * 60 * 1000) return;
+    sessionStorage.setItem(key, String(Date.now()));
+    (urls || []).filter(Boolean).forEach(url => {
+      fetch(url, { method: 'GET', mode: 'no-cors', credentials: 'omit', cache: 'no-store' }).catch(() => {});
+    });
+  }
+
   async function callCore(action, body) {
     return core(action, Object.assign({ token: await accessToken() }, body || {}));
   }
@@ -167,7 +183,7 @@
 
   const api = {
     configure, current, save, clear, core, callCore, callApp, refresh, accessToken, schedule, requireLogin,
-    safeNext, logout, onChange
+    safeNext, logout, onChange, warm
   };
   global.PortalSession = api;
 })(window);

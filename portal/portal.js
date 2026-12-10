@@ -50,11 +50,17 @@
 
   // ---------- Login (PRD §6.2) ----------
   const saltCache = new Map();
-  function fetchSalt(identifier) {
+  const SALT_KEY = 'portal-terpadu:salt:';
+  /** Salt tidak rahasia; disimpan di perangkat agar login berikutnya hemat satu panggilan server. */
+  function fetchSalt(identifier, fresh) {
     const key = identifier.trim().toLowerCase();
     if (!key) return Promise.reject(new Error('Isi username atau email.'));
+    const stored = !fresh && localStorage.getItem(SALT_KEY + key);
+    if (stored && /^[a-f0-9]{32}$/.test(stored) && !saltCache.has(key)) saltCache.set(key, Promise.resolve(stored));
+    if (fresh) saltCache.delete(key);
     if (!saltCache.has(key)) {
-      saltCache.set(key, Session.core('salt', { identifier: key }).then(data => data.salt)
+      saltCache.set(key, Session.core('salt', { identifier: key })
+        .then(data => { try { localStorage.setItem(SALT_KEY + key, data.salt); } catch (error) { /* abaikan */ } return data.salt; })
         .catch(error => { saltCache.delete(key); throw error; }));
     }
     return saltCache.get(key);
@@ -76,9 +82,21 @@
     button.disabled = true;
     $('login-status').textContent = 'Memeriksa…';
     try {
-      const salt = await fetchSalt(identifier);
-      const data = await Session.core('login', { identifier, proof: await proof(password, salt),
-        remember: $('remember').checked });
+      const attempt = async fresh => {
+        const salt = await fetchSalt(identifier, fresh);
+        return Session.core('login', { identifier, proof: await proof(password, salt), remember: $('remember').checked });
+      };
+      let data;
+      try {
+        data = await attempt(false);
+      } catch (error) {
+        // Salt tersimpan bisa usang setelah ganti password; coba sekali dengan salt terbaru.
+        if (error.code !== 'INVALID_CREDENTIALS' || !localStorage.getItem(SALT_KEY + identifier)) throw error;
+        const old = localStorage.getItem(SALT_KEY + identifier);
+        localStorage.removeItem(SALT_KEY + identifier);
+        if (await fetchSalt(identifier, true) === old) throw error;
+        data = await attempt(false);
+      }
       $('password').value = '';
       Session.save(data);
       Session.schedule();
@@ -133,6 +151,7 @@
     document.querySelectorAll('[data-requires]').forEach(tab => { tab.hidden = !allowed(tab.dataset.requires); });
     renderApps(session);
     switchView('apps');
+    if (!session.mustChangePassword) Session.warm(Object.values(settings.appApis || {}));
     $('apps').hidden = !!session.mustChangePassword;
     if (session.mustChangePassword) openPasswordDialog(null, true);
   }
@@ -271,6 +290,7 @@
         const data = await Session.callCore('changePassword', { currentProof: await proof($('p-current').value, salt),
           newSalt: credential.salt, newHash: credential.hash, remember: session.remember });
         saltCache.clear();
+        localStorage.removeItem(SALT_KEY + session.profile.username);
         Session.save(data);
         Session.schedule();
         toast('Password diganti. Perangkat lain perlu masuk kembali.');

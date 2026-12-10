@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <title>Uji kecepatan · Portal Terpadu</title>
+  <link rel="stylesheet" href="../portal/portal.css">
+</head>
+<body>
+  <main class="view">
+    <h2>Uji kecepatan Portal Terpadu</h2>
+    <p class="muted">Masuk ke portal dulu, lalu buka halaman ini di perangkat yang ingin diuji. Uji membaca data seperti saat membuka menu, tidak mengubah apa pun, dan memakan waktu sekitar 1 menit.</p>
+    <p><button id="run" class="primary" type="button">Mulai uji</button> <span id="status" class="muted" role="status"></span></p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Langkah</th><th>Percobaan 1</th><th>Percobaan 2</th><th>Percobaan 3</th><th>Target PRD</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p class="hint">Percobaan 1 sering lebih lambat karena Apps Script baru dibangunkan (cold start). Salin tabel ini dan kirim ke thread.</p>
+    <pre id="copy" class="card" style="padding:1rem;white-space:pre-wrap"></pre>
+  </main>
+  <script src="../portal/config.js"></script>
+  <script src="../shared/portal-session.js"></script>
+  <script src="uji.js"></script>
+</body>
+</html>
