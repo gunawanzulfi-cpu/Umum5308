@@ -2479,7 +2479,7 @@
   </div>
 </div>
 
-<script src="/Portal5308/shared/portal-session.js"></script>
+<script src="/Umum5308/shared/portal-session.js"></script>
 <script>
 // ====== STATE ======
 
@@ -2652,7 +2652,7 @@ const USERS_KEY = 'perjadin_users_v1';     // cache lokal saja (offline fallback
 const SESSION_KEY = 'perjadin_session_v1';
 
 // ── Portal Terpadu: sesi bersama (PRD §6.1) ───────────────────
-const PORTAL_BASE = '/Portal5308/';
+const PORTAL_BASE = '/Umum5308/';
 const portal = window.PortalSession ? PortalSession.configure({ apiUrl: 'https://script.google.com/macros/s/AKfycbwLrLayBsYUknzoCV7vnf3Rx7paj1Mshj-iFAAgJPlPMjtRHOFduKnE0CqWTKZn1wKE/exec', loginUrl: PORTAL_BASE + 'portal/' }) : null;
 function portalOn() { const s = portal && portal.current(); return !!(s && !s.mustChangePassword); }
 let currentUser = null; // { username, role:'admin'|'pegawai', nip, displayName }
