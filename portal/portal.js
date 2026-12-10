@@ -1,0 +1,339 @@
+/* Portal Terpadu · halaman login, pilihan aplikasi, kelola user, dan audit. */
+(function () {
+  'use strict';
+
+  const settings = window.PORTAL_CONFIG || {};
+  const Session = window.PortalSession.configure({ apiUrl: settings.apiUrl, loginUrl: './' });
+  const ITERATIONS = settings.pbkdf2Iterations || 600000;
+  const $ = id => document.getElementById(id);
+  const encoder = new TextEncoder();
+  const toHex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  const fromHex = hex => Uint8Array.from(hex.match(/../g), part => parseInt(part, 16));
+  const ROLE_LABEL = { admin: 'Admin', kpa: 'KPA', pegawai: 'Pegawai' };
+  const timeFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Makassar' });
+
+  /** Membuat elemen DOM tanpa innerHTML agar data dari server tidak pernah dieksekusi sebagai HTML. */
+  function h(tag, attributes, ...children) {
+    const element = document.createElement(tag);
+    Object.entries(attributes || {}).forEach(([key, value]) => {
+      if (value === false || value === null || value === undefined) return;
+      if (key === 'text') element.textContent = value;
+      else if (key.startsWith('on')) element.addEventListener(key.slice(2), value);
+      else element.setAttribute(key, value === true ? '' : value);
+    });
+    children.flat().forEach(child => {
+      if (child !== null && child !== undefined) element.append(child.nodeType ? child : document.createTextNode(child));
+    });
+    return element;
+  }
+
+  function toast(message) {
+    const box = $('toast');
+    box.textContent = message;
+    box.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { box.hidden = true; }, 4000);
+  }
+
+  async function proof(password, salt) {
+    const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+    return toHex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(salt),
+      iterations: ITERATIONS }, key, 256));
+  }
+
+  /** Hash baru untuk disimpan: SHA-256(hex(PBKDF2)), format sama dengan panel hash SIPERBA. */
+  async function newCredential(password) {
+    const salt = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    const derived = await proof(password, salt);
+    return { salt, hash: toHex(await crypto.subtle.digest('SHA-256', encoder.encode(derived))) };
+  }
+
+  // ---------- Login (PRD §6.2) ----------
+  const saltCache = new Map();
+  function fetchSalt(identifier) {
+    const key = identifier.trim().toLowerCase();
+    if (!key) return Promise.reject(new Error('Isi username atau email.'));
+    if (!saltCache.has(key)) {
+      saltCache.set(key, Session.core('salt', { identifier: key }).then(data => data.salt)
+        .catch(error => { saltCache.delete(key); throw error; }));
+    }
+    return saltCache.get(key);
+  }
+
+  function showLogin(message) {
+    $('app').hidden = true;
+    $('login').hidden = false;
+    $('login-status').textContent = message || '';
+    $('identifier').focus();
+  }
+
+  async function signIn(event) {
+    event.preventDefault();
+    const button = $('login-button');
+    const identifier = $('identifier').value.trim().toLowerCase();
+    const password = $('password').value;
+    if (!identifier || !password) { $('login-status').textContent = 'Isi username/email dan password.'; return; }
+    button.disabled = true;
+    $('login-status').textContent = 'Memeriksa…';
+    try {
+      const salt = await fetchSalt(identifier);
+      const data = await Session.core('login', { identifier, proof: await proof(password, salt),
+        remember: $('remember').checked });
+      $('password').value = '';
+      Session.save(data);
+      Session.schedule();
+      if (data.mustChangePassword) { openPortal(); return; }
+      goNextOrPortal();
+    } catch (error) {
+      $('password').value = '';
+      $('login-status').textContent = error.message || 'Login gagal.';
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function goNextOrPortal() {
+    const next = Session.safeNext(new URLSearchParams(location.search).get('next'));
+    if (next && next !== location.pathname) { location.assign(next); return; }
+    history.replaceState(null, '', location.pathname);
+    openPortal();
+  }
+
+  // ---------- Portal ----------
+  function allowed(action) {
+    const session = Session.current();
+    return !!(session && session.portal && session.portal.actions.indexOf(action) >= 0);
+  }
+
+  function renderApps(session) {
+    const list = $('apps');
+    list.replaceChildren(...session.modules.map(module => {
+      if (!module.url) {
+        return h('div', { class: 'app-card soon', 'aria-disabled': 'true' },
+          h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
+          h('strong', { text: module.nama }), h('span', { class: 'muted', text: 'Segera hadir' }));
+      }
+      const url = new URL(module.url, location.href);
+      const safe = url.origin === location.origin ? url.pathname + url.search : '#';
+      return h('a', { class: 'app-card', href: safe },
+        h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
+        h('strong', { text: module.nama }),
+        h('span', { class: 'muted', text: module.actions.length ? 'Akses: ' + module.actions.join(', ').replace(/_/g, ' ')
+          : 'Hanya lihat' }));
+    }));
+  }
+
+  function openPortal() {
+    const session = Session.current();
+    if (!session) { showLogin(); return; }
+    $('login').hidden = true;
+    $('app').hidden = false;
+    $('portal-name').textContent = session.portal && session.portal.nama || 'Portal Terpadu';
+    $('who').textContent = session.profile.nama + ' · ' + (ROLE_LABEL[session.profile.role] || session.profile.role);
+    document.querySelectorAll('[data-requires]').forEach(tab => { tab.hidden = !allowed(tab.dataset.requires); });
+    renderApps(session);
+    switchView('apps');
+    $('apps').hidden = !!session.mustChangePassword;
+    if (session.mustChangePassword) openPasswordDialog(null, true);
+  }
+
+  function switchView(name) {
+    if (name !== 'apps' && !allowed(name === 'users' ? 'kelola_user' : 'lihat_audit')) name = 'apps';
+    document.querySelectorAll('.view').forEach(view => { view.hidden = view.id !== 'view-' + name; });
+    document.querySelectorAll('.tab').forEach(tab => {
+      if (tab.dataset.view === name) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
+    });
+    if (name === 'users') loadUsers();
+    if (name === 'audit') loadAudit();
+  }
+
+  function handleAuthError(error) {
+    if (['AUTH_REQUIRED', 'SESSION_EXPIRED'].indexOf(error.code) >= 0) {
+      Session.clear();
+      showLogin(error.message);
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- Kelola user (F-08) ----------
+  const userState = { page: 1, pageSize: 25, search: '', rows: [], total: 0, editing: null };
+
+  function skeleton(tbody, columns) {
+    tbody.replaceChildren(...Array.from({ length: 3 }, () =>
+      h('tr', { class: 'skeleton' }, Array.from({ length: columns }, () => h('td', null, h('span'))))));
+  }
+
+  async function loadUsers() {
+    const tbody = $('user-rows');
+    skeleton(tbody, 7);
+    try {
+      const data = await Session.callCore('admin.users', { operasi: 'list', search: userState.search,
+        page: userState.page, pageSize: userState.pageSize });
+      Object.assign(userState, { rows: data.rows, total: data.total });
+      tbody.replaceChildren(...(data.rows.length ? data.rows.map(user => h('tr', null,
+        h('td', { text: user.nama }), h('td', { text: user.username }),
+        h('td', { text: ROLE_LABEL[user.role] || user.role }), h('td', { text: user.tim || '—' }),
+        h('td', null, h('span', { class: 'pill ' + (user.aktif ? 'ok' : 'off'), text: user.aktif ? 'Aktif' : 'Nonaktif' })),
+        h('td', { text: user.password_diatur ? 'Sudah diatur' : 'Perlu diatur' }),
+        h('td', { class: 'row-actions' },
+          h('button', { type: 'button', text: 'Ubah', onclick: () => openUserDialog(user) }),
+          h('button', { type: 'button', text: 'Atur password', onclick: () => openPasswordDialog(user) }),
+          h('button', { type: 'button', text: 'Cabut sesi', onclick: () => revoke(user) }))))
+        : [h('tr', null, h('td', { colspan: '7', class: 'muted', text: 'Tidak ada user yang cocok.' }))]));
+      const pages = Math.max(Math.ceil(data.total / userState.pageSize), 1);
+      $('user-page').textContent = 'Halaman ' + userState.page + ' dari ' + pages + ' · ' + data.total + ' user';
+      $('user-prev').disabled = userState.page <= 1;
+      $('user-next').disabled = userState.page >= pages;
+    } catch (error) {
+      if (!handleAuthError(error)) tbody.replaceChildren(h('tr', null, h('td', { colspan: '7', class: 'error', text: error.message })));
+    }
+  }
+
+  function openUserDialog(user) {
+    userState.editing = user || null;
+    $('user-dialog-title').textContent = user ? 'Ubah user' : 'Tambah user';
+    $('f-nama').value = user ? user.nama : '';
+    $('f-username').value = user ? user.username : '';
+    $('f-email').value = user ? user.email : '';
+    $('f-role').value = user ? user.role : 'pegawai';
+    $('f-tim').value = user ? user.tim : '';
+    $('f-employee').value = user ? user.employee_id : '';
+    $('f-aktif').checked = user ? user.aktif : true;
+    $('f-aktif-wrap').hidden = !user;
+    $('user-form-status').textContent = '';
+    $('user-dialog').showModal();
+  }
+
+  async function saveUser(event) {
+    event.preventDefault();
+    const data = { nama: $('f-nama').value, username: $('f-username').value, email: $('f-email').value,
+      role: $('f-role').value, tim: $('f-tim').value, employee_id: $('f-employee').value };
+    const editing = userState.editing;
+    if (editing) data.aktif = $('f-aktif').checked;
+    $('user-form-status').textContent = 'Menyimpan…';
+    try {
+      await Session.callCore('admin.users', editing
+        ? { operasi: 'update', user_id: editing.user_id, diubah_pada: editing.diubah_pada, data }
+        : { operasi: 'create', data });
+      $('user-dialog').close();
+      toast(editing ? 'Perubahan user disimpan.' : 'User ditambahkan. Atur password sementaranya.');
+      loadUsers();
+    } catch (error) {
+      if (!handleAuthError(error)) $('user-form-status').textContent = error.message;
+    }
+  }
+
+  async function revoke(user) {
+    try {
+      await Session.callCore('admin.users', { operasi: 'revokeSessions', user_id: user.user_id });
+      toast('Semua sesi ' + user.nama + ' dicabut.');
+    } catch (error) {
+      if (!handleAuthError(error)) toast(error.message);
+    }
+  }
+
+  // ---------- Password (F-11) ----------
+  let passwordTarget = null;
+  let passwordForced = false;
+  function openPasswordDialog(user, forced) {
+    passwordTarget = user || null;
+    passwordForced = !!forced;
+    $('password-dialog-title').textContent = user ? 'Atur password sementara · ' + user.nama
+      : forced ? 'Buat password Anda sendiri' : 'Ganti password';
+    $('password-forced-note').hidden = !forced;
+    document.querySelector('#password-form [data-close]').hidden = !!forced;
+    $('current-wrap').hidden = !!user;
+    ['p-current', 'p-new', 'p-confirm'].forEach(id => { $(id).value = ''; });
+    $('password-status').textContent = '';
+    $('password-dialog').showModal();
+  }
+
+  async function savePassword(event) {
+    event.preventDefault();
+    const next = $('p-new').value;
+    if (next.length < 15) { $('password-status').textContent = 'Password minimal 15 karakter.'; return; }
+    if (next !== $('p-confirm').value) { $('password-status').textContent = 'Konfirmasi password tidak sama.'; return; }
+    if (!passwordTarget && next === $('p-current').value) {
+      $('password-status').textContent = 'Password baru harus berbeda dari password lama.'; return;
+    }
+    $('password-status').textContent = 'Memproses…';
+    try {
+      const credential = await newCredential(next);
+      if (passwordTarget) {
+        await Session.callCore('admin.users', { operasi: 'setPassword', user_id: passwordTarget.user_id,
+          salt: credential.salt, hash: credential.hash });
+        toast('Password sementara diatur. Minta user menggantinya setelah masuk.');
+        loadUsers();
+      } else {
+        const session = Session.current();
+        const salt = await fetchSalt(session.profile.username);
+        const data = await Session.callCore('changePassword', { currentProof: await proof($('p-current').value, salt),
+          newSalt: credential.salt, newHash: credential.hash, remember: session.remember });
+        saltCache.clear();
+        Session.save(data);
+        Session.schedule();
+        toast('Password diganti. Perangkat lain perlu masuk kembali.');
+      }
+      const wasForced = passwordForced;
+      passwordForced = false;
+      $('password-dialog').close();
+      if (wasForced) goNextOrPortal();
+    } catch (error) {
+      if (!handleAuthError(error)) $('password-status').textContent = error.message;
+    } finally {
+      ['p-current', 'p-new', 'p-confirm'].forEach(id => { $(id).value = ''; });
+    }
+  }
+
+  // ---------- Audit ----------
+  const auditState = { page: 1, pageSize: 50 };
+  async function loadAudit() {
+    const tbody = $('audit-rows');
+    skeleton(tbody, 6);
+    try {
+      const data = await Session.callCore('audit.list', auditState);
+      tbody.replaceChildren(...(data.rows.length ? data.rows.map(row => h('tr', null,
+        h('td', { text: row.waktu ? timeFormat.format(new Date(row.waktu)) : '' }), h('td', { text: row.user_id }),
+        h('td', { text: row.modul_id }), h('td', { text: row.aksi }), h('td', { text: row.target_id }),
+        h('td', { text: row.keterangan }))) : [h('tr', null, h('td', { colspan: '6', class: 'muted', text: 'Belum ada aktivitas.' }))]));
+      const pages = Math.max(Math.ceil(data.total / auditState.pageSize), 1);
+      $('audit-page').textContent = 'Halaman ' + auditState.page + ' dari ' + pages;
+      $('audit-prev').disabled = auditState.page <= 1;
+      $('audit-next').disabled = auditState.page >= pages;
+    } catch (error) {
+      if (!handleAuthError(error)) tbody.replaceChildren(h('tr', null, h('td', { colspan: '6', class: 'error', text: error.message })));
+    }
+  }
+
+  // ---------- Event ----------
+  let searchTimer = null;
+  $('login-form').addEventListener('submit', signIn);
+  $('identifier').addEventListener('change', () => { fetchSalt($('identifier').value).catch(() => {}); });
+  $('user-form').addEventListener('submit', saveUser);
+  $('password-form').addEventListener('submit', savePassword);
+  $('password-dialog').addEventListener('cancel', event => { if (passwordForced) event.preventDefault(); });
+  $('user-add').addEventListener('click', () => openUserDialog(null));
+  $('open-password').addEventListener('click', () => openPasswordDialog(null));
+  $('user-search').addEventListener('input', event => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { userState.search = event.target.value; userState.page = 1; loadUsers(); }, 300);
+  });
+  $('user-prev').addEventListener('click', () => { userState.page--; loadUsers(); });
+  $('user-next').addEventListener('click', () => { userState.page++; loadUsers(); });
+  $('audit-prev').addEventListener('click', () => { auditState.page--; loadAudit(); });
+  $('audit-next').addEventListener('click', () => { auditState.page++; loadAudit(); });
+  document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => switchView(tab.dataset.view)));
+  document.querySelectorAll('[data-close]').forEach(button =>
+    button.addEventListener('click', () => button.closest('dialog').close()));
+  $('logout').addEventListener('click', async () => { await Session.logout(false).catch(() => {}); showLogin('Anda sudah keluar.'); });
+  $('logout-all').addEventListener('click', async () => {
+    await Session.logout(true).catch(() => {});
+    showLogin('Anda sudah keluar dari semua perangkat.');
+  });
+  Session.onChange(session => { if (!session) showLogin('Sesi berakhir. Silakan masuk kembali.'); });
+
+  // Hangatkan Apps Script sejak halaman dibuka (PRD §6.2 butir 1).
+  Session.core('ping').catch(() => {});
+  if (Session.current()) { Session.schedule(); openPortal(); } else { showLogin(); }
+})();

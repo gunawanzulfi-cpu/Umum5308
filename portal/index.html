@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Portal Terpadu</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="portal.css">
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="card login-card" novalidate>
+      <div class="brand"><span class="mark" aria-hidden="true"></span><div><h1>Portal Terpadu</h1>
+        <p class="muted">SIPERBA · PERJADIN · SILEMBUR</p></div></div>
+      <label for="identifier">Username atau email</label>
+      <input id="identifier" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label class="check"><input id="remember" type="checkbox"> Ingat saya di perangkat ini</label>
+      <p class="hint">Jangan centang di komputer bersama. Tanpa centang, sesi berakhir saat tab ditutup.</p>
+      <button id="login-button" class="primary" type="submit">Masuk</button>
+      <p id="login-status" class="status" role="status" aria-live="polite"></p>
+    </form>
+  </main>
+
+  <div id="app" class="shell" hidden>
+    <header class="topbar">
+      <div class="brand small"><span class="mark" aria-hidden="true"></span><strong id="portal-name">Portal Terpadu</strong></div>
+      <nav class="tabs" aria-label="Menu portal">
+        <button type="button" class="tab" data-view="apps" aria-current="page">Aplikasi</button>
+        <button type="button" class="tab" data-view="users" data-requires="kelola_user" hidden>Pengaturan · User</button>
+        <button type="button" class="tab" data-view="audit" data-requires="lihat_audit" hidden>Audit</button>
+      </nav>
+      <details class="account">
+        <summary><span id="who"></span></summary>
+        <div class="menu">
+          <button type="button" id="open-password">Ganti password</button>
+          <button type="button" id="logout">Keluar</button>
+          <button type="button" id="logout-all">Keluar dari semua perangkat</button>
+        </div>
+      </details>
+    </header>
+
+    <section id="view-apps" class="view">
+      <h2>Pilih aplikasi</h2>
+      <div id="apps" class="apps"></div>
+    </section>
+
+    <section id="view-users" class="view" hidden>
+      <div class="toolbar">
+        <h2>User dan role</h2>
+        <input id="user-search" type="search" placeholder="Cari nama, username, role, tim" aria-label="Cari user">
+        <button type="button" class="primary" id="user-add">Tambah user</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Tim</th><th>Status</th><th>Password</th><th></th></tr></thead>
+        <tbody id="user-rows"></tbody>
+      </table></div>
+      <div class="pager"><button type="button" id="user-prev">Sebelumnya</button><span id="user-page"></span>
+        <button type="button" id="user-next">Berikutnya</button></div>
+    </section>
+
+    <section id="view-audit" class="view" hidden>
+      <h2>Audit log</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Waktu (WITA)</th><th>User</th><th>Modul</th><th>Aksi</th><th>Target</th><th>Keterangan</th></tr></thead>
+        <tbody id="audit-rows"></tbody>
+      </table></div>
+      <div class="pager"><button type="button" id="audit-prev">Sebelumnya</button><span id="audit-page"></span>
+        <button type="button" id="audit-next">Berikutnya</button></div>
+    </section>
+    <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+  </div>
+
+  <dialog id="user-dialog">
+    <form id="user-form" method="dialog" class="dialog-form">
+      <h3 id="user-dialog-title">Tambah user</h3>
+      <label for="f-nama">Nama</label><input id="f-nama" required maxlength="120">
+      <label for="f-username">Username</label><input id="f-username" required maxlength="64" autocapitalize="none">
+      <label for="f-email">Email atau pengenal</label><input id="f-email" maxlength="120" autocapitalize="none">
+      <label for="f-role">Role</label>
+      <select id="f-role"><option value="pegawai">Pegawai</option><option value="kpa">KPA</option><option value="admin">Admin</option></select>
+      <label for="f-tim">Tim</label>
+      <select id="f-tim"><option value="">—</option><option>Nerwilis</option><option>Distribusi</option><option>IPDS</option>
+        <option>Produksi</option><option>Sosial</option><option>Umum</option><option>Seluruh tim</option></select>
+      <label for="f-employee">ID pegawai</label><input id="f-employee" maxlength="40">
+      <label class="check" id="f-aktif-wrap"><input id="f-aktif" type="checkbox" checked> Akun aktif</label>
+      <p id="user-form-status" class="status" role="status"></p>
+      <div class="actions"><button type="button" data-close>Batal</button><button class="primary" type="submit">Simpan</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="password-dialog">
+    <form id="password-form" method="dialog" class="dialog-form">
+      <h3 id="password-dialog-title">Ganti password</h3>
+      <p id="password-forced-note" class="hint" hidden>Anda masuk dengan password awal. Buat password sendiri sebelum membuka aplikasi.</p>
+      <div id="current-wrap"><label for="p-current">Password lama</label>
+        <input id="p-current" type="password" autocomplete="current-password"></div>
+      <label for="p-new">Password baru (minimal 15 karakter)</label>
+      <input id="p-new" type="password" autocomplete="new-password" minlength="15" required>
+      <label for="p-confirm">Ulangi password baru</label>
+      <input id="p-confirm" type="password" autocomplete="new-password" minlength="15" required>
+      <p id="password-status" class="status" role="status"></p>
+      <div class="actions"><button type="button" data-close>Batal</button><button class="primary" type="submit">Simpan</button></div>
+    </form>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script src="../shared/portal-session.js"></script>
+  <script src="portal.js"></script>
+</body>
+</html>
