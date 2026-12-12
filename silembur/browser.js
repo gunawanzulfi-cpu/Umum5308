@@ -7,7 +7,7 @@ const pagesSession = window.PortalSession?.configure({
 const pagesPortalUrl = new URL('../portal/',location.href).href;
 const pagesApiPattern = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 
-async function pagesTransport(request) {
+async function pagesRemoteTransport(request) {
   if (request.action === 'auth.logout') {
     await pagesSession.logout(false);
     location.replace(pagesPortalUrl);
@@ -35,6 +35,49 @@ async function pagesTransport(request) {
     result?.error || {code:'TRANSPORT'});
 }
 
+const pagesReadCache = new Map();
+const cachedPageReads = new Set([
+  'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
+  'report.mine','report.archiveList','document.list','master.list'
+]);
+const uncachedPageReads = new Set([
+  'ui.context','auth.me','budget.editContext','budget.summary','dashboard.get','approval.preview',
+  'profile.media','document.preview','document.download','attachment.download','report.archiveFile','audit.list'
+]);
+let pagesWritesPending = 0;
+
+async function pagesTransport(request) {
+  if (!cachedPageReads.has(request.action)) {
+    if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
+    pagesWritesPending++;
+    pagesReadCache.clear();
+    try { return await pagesRemoteTransport(request); }
+    finally { pagesWritesPending--; pagesReadCache.clear(); }
+  }
+
+  const session = pagesSession?.current();
+  const now = Date.now();
+  if (pagesWritesPending || !session?.accessToken || !(session.accessExpiresAt > now) || session.mustChangePassword) {
+    pagesReadCache.clear();
+    return pagesRemoteTransport(request);
+  }
+  const key = JSON.stringify([session.accessToken,request.action,request.payload]);
+  const existing = pagesReadCache.get(key);
+  if (existing?.until > now) return existing.promise;
+  if (pagesReadCache.size >= 24) pagesReadCache.delete(pagesReadCache.keys().next().value);
+  const entry = {until:Infinity};
+  entry.promise = pagesRemoteTransport(request).then(data => {
+    entry.until = Date.now() + 20000;
+    return data;
+  },error => {
+    if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);
+    throw error;
+  });
+  pagesReadCache.set(key,entry);
+  return entry.promise;
+}
+
+
 async function bootstrapPages() {
   ui.portalLoginUrl = pagesPortalUrl;
   if (!pagesSession) {
@@ -48,6 +91,7 @@ async function bootstrapPages() {
   }
   const pagesAccount = pagesSession.current()?.profile?.username;
   pagesSession.onChange(session => {
+    pagesReadCache.clear();
     if (!session || session.profile?.username !== pagesAccount) {
       clearSession();
       location.replace(pagesPortalUrl);

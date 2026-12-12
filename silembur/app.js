@@ -519,7 +519,7 @@ function syncDraft(form) {
   return data;
 }
 async function draftPage(id) {
-  const [employees, record] = await Promise.all([rpcCall('master.employeeOptions'), id ? rpcCall('submission.get',{submissionId:id}) : null]);
+  const {employees,record} = await rpcCall('submission.form',id ? {submissionId:id} : {});
   if (record && (!record.isRequester || !['DRAFT','REVISION_REQUIRED'].includes(record.status))) {
     return {html:`${heading('Pengajuan Lembur')}${unavailable('Pengajuan ini tidak dapat diedit pada status sekarang.')}${routeButton('history','Riwayat pengajuan')}`};
   }
@@ -665,7 +665,7 @@ function revisedDecisionFields(record, names) {
 }
 
 async function requestDetailPage(route,id) {
-  const [record,employees] = await Promise.all([rpcCall('submission.get',{submissionId:id}),rpcCall('master.employeeOptions')]);
+  const {record,employees} = await rpcCall('submission.form',{submissionId:id});
   const names = new Map(employees.map(row => [row.employeeId,row.name]));
   const editing = record.isRequester && ['DRAFT','REVISION_REQUIRED'].includes(record.status) && ui.identity.role !== 'KPA';
   const canDecide = route === 'records' && ['ADMIN','KPA'].includes(ui.identity.role) &&
