@@ -48,7 +48,10 @@ function table(headers, rows, label, emptyText = 'Belum ada data') { return rows
   <thead><tr>${headers.map(value => `<th scope="col">${esc(value)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : blank(esc(emptyText)); }
 function formValues(form) { return Object.fromEntries(new FormData(form)); }
 function filters(route, defaults) { if (!ui.filters.has(route)) ui.filters.set(route, {...defaults}); return ui.filters.get(route); }
-function teamName(id) { return ui.identity?.teams?.find(row => row.id === id)?.name ?? id ?? '—'; }
+function teamName(id) {
+  const historical = ui.identity?.historicalTeamNames || {};
+  return ui.identity?.teams?.find(row => row.id === id)?.name ?? (Object.hasOwn(historical,id) ? historical[id] : id) ?? '—';
+}
 function boardMonth() {
   const context = ui.identity;
   return context.today.startsWith(`${context.fiscalYear}-`) ? context.today.slice(0,7) : `${context.fiscalYear}-01`;
@@ -528,7 +531,7 @@ async function draftPage(id) {
     return {html:`${heading('Pengajuan Lembur')}${unavailable('Pengajuan ini tidak dapat diedit pada status sekarang.')}${routeButton('history','Riwayat pengajuan')}`};
   }
   const teams = ui.identity.teams;
-  if (!teams.length) return {html:heading('Pengajuan Lembur') + blank('Tim belum tersedia','Tambahkan tim kegiatan di master SILEMBUR.')};
+  if (!teams.length) return {html:heading('Pengajuan Lembur') + blank('Tim belum tersedia','Isi nama tim pada kolom tim di tab Users CORE.')};
   const list = ui.identity.role === 'ADMIN' ? 'records' : 'history';
   const initialRows = (record ? record.original : [{}]).map(row => draftRow(loaded?.employees || [],row)).join('');
   return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(list,'Daftar pengajuan'))}
