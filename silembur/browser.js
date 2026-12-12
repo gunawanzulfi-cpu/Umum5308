@@ -22,6 +22,7 @@ async function pagesRemoteTransport(request) {
   if (!pagesApiPattern.test(url || '')) {
     throw Object.assign(new Error('URL Apps Script SILEMBUR belum diisi.'),{code:'CONFIG_INCOMPLETE'});
   }
+  const started = performance.now();
   let result;
   try {
     result = await pagesSession.callApp(url,'silembur.rpc',{request});
@@ -29,6 +30,9 @@ async function pagesRemoteTransport(request) {
     // A POST may have reached the server before the connection failed. Preserve the retry key.
     if (['NETWORK','BAD_RESPONSE'].includes(error.code)) error.code = 'TRANSPORT';
     throw error;
+  }
+  if (new URLSearchParams(location.search).get('waktu') === '1') {
+    console.info('[SILEMBUR]',request.action,'total ms',Math.round(performance.now()-started),'server ms',result?.serverMs ?? '—');
   }
   if (result?.ok) return result.data;
   throw Object.assign(new Error(result?.error?.message || 'Respons API SILEMBUR tidak valid.'),
@@ -40,11 +44,15 @@ const cachedPageReads = new Set([
   'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.mine','report.archiveList','document.list','master.list'
 ]);
+const navigationPageReads = new Set([
+  'ui.bootstrap','submission.list','master.employeeOptions','report.mine','report.archiveList','document.list'
+]);
 const uncachedPageReads = new Set([
-  'ui.context','auth.me','budget.editContext','budget.summary','dashboard.get','approval.preview',
+  'ui.context','ui.navigation','auth.me','budget.editContext','budget.summary','dashboard.get','approval.preview',
   'profile.media','document.preview','document.download','attachment.download','report.archiveFile','audit.list'
 ]);
 let pagesWritesPending = 0;
+let pagesWarmup = null;
 const submissionReads = ['ui.bootstrap','submission.list','submission.get','submission.form'];
 const affectedPageReads = {
   'submission.saveDraft':submissionReads,
@@ -60,9 +68,48 @@ const affectedPageReads = {
 
 function invalidatePageReads(action) {
   const affected = affectedPageReads[action];
+  if (pagesWarmup) for (const read of affected || navigationPageReads) pagesWarmup.invalidated.add(read);
   if (!affected) { pagesReadCache.clear(); return; }
   for (const [key,entry] of pagesReadCache) {
     if (affected.includes(entry.action)) pagesReadCache.delete(key);
+  }
+}
+
+function pagesActiveReadToken() {
+  const session = pagesSession?.current();
+  return session?.accessToken && session.accessExpiresAt > Date.now() && !session.mustChangePassword
+    ? session.accessToken : null;
+}
+
+function pagesReadKey(token, action, payload) {
+  const fields = Object.keys(payload).sort().map(field => [field,payload[field]]);
+  return JSON.stringify([token,action,fields]);
+}
+
+function rememberPageRead(key, entry) {
+  if (!pagesReadCache.has(key) && pagesReadCache.size >= 24) pagesReadCache.delete(pagesReadCache.keys().next().value);
+  pagesReadCache.set(key,entry);
+}
+
+async function warmSilemburPages() {
+  const token = pagesActiveReadToken();
+  if (!ui.identity || document.hidden || !token || pagesWritesPending || pagesWarmup) return;
+  const scope = {invalidated:new Set()};
+  pagesWarmup = scope;
+  try {
+    const reads = await rpcCall('ui.navigation',{period:boardMonth()});
+    if (!Array.isArray(reads) || scope !== pagesWarmup || token !== pagesActiveReadToken() || pagesWritesPending) return;
+    const now = Date.now();
+    for (const {action,payload,data} of reads) {
+      if (!navigationPageReads.has(action) || scope.invalidated.has(action)) continue;
+      const key = pagesReadKey(token,action,payload);
+      if (pagesReadCache.get(key)?.until > now) continue;
+      rememberPageRead(key,{action,until:now+60000,promise:Promise.resolve(data)});
+    }
+  } catch (_) {
+    // Older deployments and connection failures use the usual page requests.
+  } finally {
+    if (pagesWarmup === scope) pagesWarmup = null;
   }
 }
 
@@ -75,26 +122,25 @@ async function pagesTransport(request) {
     finally { pagesWritesPending--; invalidatePageReads(request.action); }
   }
 
-  const session = pagesSession?.current();
+  const token = pagesActiveReadToken();
   const now = Date.now();
-  if (!session?.accessToken || !(session.accessExpiresAt > now) || session.mustChangePassword) {
+  if (!token) {
     pagesReadCache.clear();
     return pagesRemoteTransport(request);
   }
   if (pagesWritesPending) return pagesRemoteTransport(request);
-  const key = JSON.stringify([session.accessToken,request.action,request.payload]);
+  const key = pagesReadKey(token,request.action,request.payload);
   const existing = pagesReadCache.get(key);
   if (existing?.until > now) return existing.promise;
-  if (pagesReadCache.size >= 24) pagesReadCache.delete(pagesReadCache.keys().next().value);
   const entry = {until:Infinity,action:request.action};
   entry.promise = pagesRemoteTransport(request).then(data => {
-    entry.until = Date.now() + 20000;
+    entry.until = Date.now() + (navigationPageReads.has(request.action) ? 60000 : 20000);
     return data;
   },error => {
     if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);
     throw error;
   });
-  pagesReadCache.set(key,entry);
+  rememberPageRead(key,entry);
   return entry.promise;
 }
 
@@ -113,6 +159,7 @@ async function bootstrapPages() {
   const pagesAccount = pagesSession.current()?.profile?.username;
   pagesSession.onChange(session => {
     pagesReadCache.clear();
+    pagesWarmup = null;
     if (!session || session.profile?.username !== pagesAccount) {
       clearSession();
       location.replace(pagesPortalUrl);
@@ -122,6 +169,7 @@ async function bootstrapPages() {
     ui.initialDashboard = await rpcCall('ui.bootstrap');
     ui.identity = ui.initialDashboard.identity;
     await go('dashboard');
+    setTimeout(warmSilemburPages,250);
   } catch (error) {
     clearSession();
     loginScreen(error.message,pagesPortalUrl);
