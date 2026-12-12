@@ -95,15 +95,19 @@ function clearSession() {
   try { sessionStorage.removeItem('portal5308.lmb.session'); } catch (_) {}
   document.body.classList.remove('nav-open');
 }
-async function whileBusy(form, task) {
+async function whileBusy(form, task, trigger, label = 'Memproses…') {
   if (form.getAttribute('aria-busy') === 'true') return;
   const controls = [...form.querySelectorAll('button, input, select, textarea')].filter(node => !node.disabled);
   const feedback = form.querySelector('[data-feedback]');
-  if (feedback) feedback.innerHTML = '<p class="muted" role="status">Memproses…</p>';
+  const focused = document.activeElement;
+  const button = trigger || (focused?.tagName === 'BUTTON' && form.contains(focused) ? focused : null);
+  const previous = button?.innerHTML;
+  if (button) button.innerHTML = '<span class="silembur-spinner small" aria-hidden="true"></span> '+esc(label);
+  if (feedback) feedback.innerHTML = '<p class="muted inline-loading" role="status"><span class="silembur-spinner small" aria-hidden="true"></span>'+esc(label)+'</p>';
   form.setAttribute('aria-busy','true'); controls.forEach(node => { node.disabled = true; });
   try { await task(); if (feedback) feedback.innerHTML = ''; }
   catch (error) { if (feedback) { feedback.innerHTML = errorHtml(error); feedback.focus(); } else showNotice(error.message); }
-  finally { form.removeAttribute('aria-busy'); controls.forEach(node => { node.disabled = false; }); }
+  finally { form.removeAttribute('aria-busy'); controls.forEach(node => { node.disabled = false; }); if (button) button.innerHTML = previous; }
 }
 function confirmation(title, text, label, tone = 'primary') {
   const modal = document.querySelector('#confirm-dialog');
@@ -160,7 +164,7 @@ function shell(route) {
   app.innerHTML = `<a class="skip" href="#page">Lewati ke konten</a><div class="shell"><aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
     <button type="button" class="sidebar-brand" data-route="dashboard">${brand()}</button><span class="brand-accent"></span>
     <button type="button" class="button quiet icon-button close-nav" aria-label="Tutup navigasi">${icon('x')}</button>
-    <nav><div class="nav-group"><span class="nav-label">Ruang kerja ${roleTitle()}</span>${navRows(['dashboard', ...mainRoutes[role]], route)}</div>
+    <nav><div class="nav-group"><span class="nav-label">Ruang kerja ${roleTitle()}</span>${navRows(['dashboard', ...mainRoutes[role]], navigationActiveRoute(route))}</div>
     ${switcherRows ? `<div class="nav-group"><span class="nav-label">Portal 5308</span>${switcherRows}</div>` : ''}</nav>
     <div class="sidebar-foot"><small>TA ${esc(ui.identity.fiscalYear)} · WITA</small><button type="button" class="nav-link" data-logout>${icon('logout')} Keluar</button></div></aside>
     <button class="drawer-scrim" type="button" tabindex="-1" aria-label="Tutup navigasi" hidden></button><div class="workspace"><header class="topbar">
@@ -242,7 +246,7 @@ async function go(route, params = {}, options = {}) {
   else if (document.body.classList.contains('nav-open')) drawer(false);
   const root = app.querySelector('#page');
   root.setAttribute('aria-busy','true');
-  root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p>Memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
+  root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
   if (!options.keepScroll) scrollTo(0,0);
   try {
     const page = await pages[route](params);
@@ -299,7 +303,7 @@ async function dashboardPage() {
   const role = ui.identity.role;
   const isPersonal = role === 'PEGAWAI';
   const f = filters('dashboard', {period:boardMonth()});
-  const state = ui.initialDashboard?.dashboard?.period === f.period ? ui.initialDashboard : await rpcCall('ui.bootstrap',{period:f.period});
+  const state = ui.initialDashboard?.dashboard?.period === f.period ? ui.initialDashboard : await rpcCall('ui.bootstrap',dashboardPayload(f.period));
   ui.initialDashboard = null; ui.identity = state.identity;
   const {dashboard:data,position} = state;
   const action = isPersonal ? routeButton('request', icon('plus') + ' Pengajuan baru', 'primary') : routeButton('records','Buka pengajuan','primary');
@@ -330,8 +334,7 @@ async function listPage(route, params) {
   if (params.id) return requestDetailPage(route, params.id);
   const defaults = {status:({approval:'KPA_REVIEW', verification:'SUBMITTED', decisions:'APPROVED'})[route] ?? '', query:'', period:'', page:1};
   const f = filters(route, defaults);
-  const data = await rpcCall('submission.list', {page:Number(f.page), pageSize:20, query:f.query,
-    ...(f.status ? {status:f.status} : {}), ...(route === 'history' ? {mine:true, ...(f.period ? {period:f.period} : {})} : {}), ...(route === 'personal' ? {participant:true} : {})});
+  const data = await rpcCall('submission.list',submissionListPayload(route,f));
   const statuses = route === 'approval' ? ['KPA_REVIEW'] : route === 'verification' ? ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED'] :
     route === 'decisions' ? ['APPROVED','PARTIALLY_APPROVED','REJECTED'] : ['DRAFT','SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED','APPROVED','PARTIALLY_APPROVED','REJECTED'];
   const action = (route === 'history' || (route === 'records' && ui.identity.role === 'ADMIN')) ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : '';
@@ -519,67 +522,110 @@ function syncDraft(form) {
   return data;
 }
 async function draftPage(id) {
-  const {employees,record} = await rpcCall('submission.form',id ? {submissionId:id} : {});
+  const loaded = id ? await rpcCall('submission.form',{submissionId:id}) : null;
+  const record = loaded?.record;
   if (record && (!record.isRequester || !['DRAFT','REVISION_REQUIRED'].includes(record.status))) {
     return {html:`${heading('Pengajuan Lembur')}${unavailable('Pengajuan ini tidak dapat diedit pada status sekarang.')}${routeButton('history','Riwayat pengajuan')}`};
   }
-  const rowMarkup = (record ? record.original : [{}]).map(row => draftRow(employees,row)).join('');
   const teams = ui.identity.teams;
-  if (!teams.length || !employees.length) return {html:`${heading('Pengajuan Lembur')}${blank('Data master belum tersedia','Tim dan pegawai aktif diperlukan untuk membuat pengajuan.')}${routeButton('history','Riwayat pengajuan')}`};
-  return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(ui.identity.role === 'ADMIN' ? 'records' : 'history','Daftar pengajuan'))}
+  if (!teams.length) return {html:heading('Pengajuan Lembur') + blank('Tim belum tersedia','Tambahkan tim kegiatan di master SILEMBUR.')};
+  const list = ui.identity.role === 'ADMIN' ? 'records' : 'history';
+  const initialRows = (record ? record.original : [{}]).map(row => draftRow(loaded?.employees || [],row)).join('');
+  return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(list,'Daftar pengajuan'))}
     <form class="flow-layout" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><p class="muted"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p><div class="field-grid">
     ${draftRequired('Tim kegiatan',`<select name="teamId" required>${option('','Pilih tim',record?.teamId)}${teams.map(team => option(team.id,team.name,record?.teamId)).join('')}</select>`)}
     ${draftRequired('Judul kegiatan',input('judul',record?.judul,'required maxlength="4000"'))}</div>
     ${draftRequired('Alasan lembur',`<textarea name="alasan" required maxlength="4000">${esc(record?.alasan)}</textarea>`)}</div>`)}
-    ${section('Jadwal dan peserta',`<div class="stack" data-rows>${rowMarkup}</div><p class="retry-row"><button class="button" type="button" data-add>${icon('plus')} Tambah jadwal</button></p>`)}</div>
+    ${section('Jadwal dan peserta',`<div data-employee-status role="status"></div><div class="stack" data-rows>${initialRows}</div>
+    <p class="retry-row"><button class="button" type="button" data-add>${icon('plus')} Tambah jadwal</button></p>`)}</div>
     <aside class="stack flow-aside">${section('Ringkasan pengajuan',`<div class="stack"><p data-draft-summary aria-live="polite"></p>
     <p class="callout">Jam mulai dan selesai WITA ditetapkan saat keputusan final.</p><div data-feedback tabindex="-1"></div><div class="header-actions">
-    <button type="submit" name="intent" value="submit" class="button primary">Kirim pengajuan</button><button type="submit" name="intent" value="save" class="button">Simpan draf</button></div></div>`)}</aside></form>`, bind(root) {
-    const form = root.querySelector('[data-draft]');
-    const host = form.querySelector('[data-rows]');
-    let current = record ? {submissionId:id, version:record.version, status:record.status} : null;
-    let savedPayload;
-    const append = line => {
-      if (!host.querySelector('fieldset')) host.replaceChildren();
-      host.insertAdjacentHTML('beforeend',draftRow(employees,line));
-      syncDraft(form);
-      host.lastElementChild.querySelector('select').focus();
-    };
-    syncDraft(form);
-    form.addEventListener('input', () => syncDraft(form));
-    form.querySelector('[data-add]').addEventListener('click', () => append({}));
-    host.addEventListener('click', async event => {
-      const row = event.target.closest('fieldset');
-      if (event.target.closest('[data-copy]')) append({...rowData(row), employeeId:''});
-      if (event.target.closest('[data-remove]') && await confirmation('Hapus jadwal?',
-        'Jadwal ini akan dihapus dari formulir pengajuan.', 'Hapus jadwal', 'danger')) {
-        row.remove(); syncDraft(form); form.querySelector('[data-add]').focus();
-      }
-    });
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      const submit = event.submitter?.value === 'submit';
-      const details = syncDraft(form);
-      if (!form.reportValidity()) return;
-      if (submit && !details.length) { showNotice('Tambahkan paling sedikit satu jadwal sebelum mengirim.'); form.querySelector('[data-add]').focus(); return; }
-      const {teamId,judul,alasan} = formValues(form);
-      const payload = {header:{teamId,judul,alasan}, details};
-      if (submit && !await confirmation('Kirim pengajuan?', 'Admin atau KPA akan menetapkan keputusan untuk jadwal ini.', 'Kirim pengajuan')) return;
-      whileBusy(form, async () => {
-        const fingerprint = JSON.stringify(payload);
-        if (!current || current.status !== 'DRAFT' || fingerprint !== savedPayload) {
-          current = await rpcCall('submission.saveDraft',{...payload, ...(current ? {submissionId:current.submissionId} : {})},current?.version ?? 0);
-          savedPayload = fingerprint;
+    <button type="submit" name="intent" value="submit" class="button primary">Kirim pengajuan</button><button type="submit" name="intent" value="save" class="button">Simpan draf</button></div></div>`)}</aside></form>`,
+    bind(root) {
+      const form = root.querySelector('[data-draft]');
+      const host = form.querySelector('[data-rows]');
+      const loading = form.querySelector('[data-employee-status]');
+      let employees = loaded?.employees || [];
+      let current = record ? {submissionId:id,version:record.version} : null;
+      const ready = () => employees.length > 0;
+      const setAvailability = () => {
+        form.querySelectorAll('[name="employeeId"],button[type="submit"]').forEach(control => {
+          control.disabled = !ready();
+        });
+      };
+      function updateParticipantOptions() {
+        for (const select of host.querySelectorAll('[name="employeeId"]')) {
+          const selected = select.value;
+          select.innerHTML = option('','Pilih pegawai',selected) + employees.map(row => option(row.employeeId,row.name,selected)).join('');
         }
-        if (submit) {
-          await rpcCall('submission.submit',{submissionId:current.submissionId},current.version);
-          showNotice('Pengajuan terkirim.');
-          await go('history',{id:current.submissionId});
-        } else showNotice('Draf tersimpan.');
+        setAvailability();
+        syncDraft(form);
+      }
+      function participantsUnavailable(message) {
+        loading.innerHTML = `<p class="muted">${esc(message)}</p><button type="button" class="button small" data-retry-participants>Coba lagi</button>`;
+        loading.querySelector('button').addEventListener('click',loadParticipants);
+      }
+      async function loadParticipants() {
+        loading.innerHTML = '<p class="muted inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Memuat daftar peserta…</p>';
+        try {
+          const rows = await rpcCall('master.employeeOptions');
+          if (!form.isConnected) return;
+          employees = rows;
+          updateParticipantOptions();
+          if (ready()) loading.replaceChildren();
+          else participantsUnavailable('Belum ada peserta aktif di CORE.');
+        } catch (error) {
+          if (form.isConnected) participantsUnavailable(error.message || 'Daftar peserta gagal dimuat.');
+        }
+      }
+      const append = line => {
+        if (!host.querySelector('fieldset')) host.replaceChildren();
+        host.insertAdjacentHTML('beforeend',draftRow(employees,line));
+        syncDraft(form);
+        setAvailability();
+        host.lastElementChild.querySelector(ready() ? 'select' : '[name="date"]').focus();
+      };
+      setAvailability();
+      syncDraft(form);
+      if (!loaded) loadParticipants();
+      else if (!ready()) participantsUnavailable('Belum ada peserta aktif di CORE.');
+      form.addEventListener('input',() => syncDraft(form));
+      form.querySelector('[data-add]').addEventListener('click',() => append({}));
+      host.addEventListener('click',async event => {
+        const row = event.target.closest('fieldset');
+        if (event.target.closest('[data-copy]')) append({...rowData(row),employeeId:''});
+        if (event.target.closest('[data-remove]') && await confirmation('Hapus jadwal?',
+          'Jadwal ini akan dihapus dari formulir pengajuan.','Hapus jadwal','danger')) {
+          row.remove(); syncDraft(form); form.querySelector('[data-add]').focus();
+        }
       });
-    });
-  }};
+      form.addEventListener('submit',async event => {
+        event.preventDefault();
+        if (!ready() || form.getAttribute('aria-busy') === 'true') return;
+        const send = event.submitter?.value === 'submit';
+        const details = syncDraft(form);
+        if (!form.reportValidity()) return;
+        if (send && !details.length) {
+          showNotice('Tambahkan paling sedikit satu jadwal sebelum mengirim.');
+          form.querySelector('[data-add]').focus();
+          return;
+        }
+        const {teamId,judul,alasan} = formValues(form);
+        if (send && !await confirmation('Kirim pengajuan?', 'Admin atau KPA akan menetapkan keputusan untuk jadwal ini.', 'Kirim pengajuan')) return;
+        const payload = {header:{teamId,judul,alasan},details,...(current ? {submissionId:current.submissionId} : {})};
+        whileBusy(form,async () => {
+          current = await rpcCall(send ? 'submission.sendDraft' : 'submission.saveDraft',payload,current?.version ?? 0);
+          if (!form.isConnected) return;
+          if (!send) { showNotice('Draf tersimpan.'); return; }
+          root.innerHTML = heading('Pengajuan terkirim') +
+            section('Status pengajuan',`<p>${esc(judul)} · ${badge(current.status)}</p>${routeButton(list,'Lihat pengajuan','primary',current.submissionId)} ${routeButton('request','Buat pengajuan lagi')}`);
+          root.querySelector('h1')?.focus();
+          showNotice('Pengajuan terkirim.');
+        },event.submitter,send ? 'Mengirim pengajuan…' : 'Menyimpan draf…');
+      });
+    }};
 }
+
 
 function scheduleRows(details, names) {
   return details.map(row => [esc(names.get(row.employeeId) ?? row.employeeId),dateLabel(row.date),
@@ -777,5 +823,75 @@ async function reportArchivePage() {
       });
     }};
 }
+
+function navigationActiveRoute(route) {
+  const role = ui.identity.role;
+  if (route === 'request' || (role === 'ADMIN' && ['history','personal'].includes(route))) {
+    return role === 'ADMIN' ? 'records' : 'history';
+  }
+  if (route === 'report' && role === 'ADMIN') return 'reportArchive';
+  if (route === 'reportArchive' && role === 'PEGAWAI') return 'report';
+  return route;
+}
+
+function dashboardPayload(period) {
+  return period === boardMonth() ? {} : {period};
+}
+
+function submissionListPayload(route,f) {
+  return {page:Number(f.page),pageSize:20,query:f.query,...(f.status ? {status:f.status} : {}),
+    ...(route === 'history' ? {mine:true,...(f.period ? {period:f.period} : {})} : {}),
+    ...(route === 'personal' ? {participant:true} : {})};
+}
+
+function prefetchSilemburRoute(route,id) {
+  if (!ui.identity || document.hidden || pagesWritesPending) return;
+  const session = pagesSession?.current();
+  if (!session?.accessToken || !(session.accessExpiresAt > Date.now()) || session.mustChangePassword) return;
+  if (!['dashboard',...roleRoutes[ui.identity.role]].includes(route)) return;
+  let action, payload;
+  if (['history','records','personal'].includes(route) && !id) {
+    action = 'submission.list';
+    payload = submissionListPayload(route,ui.filters.get(route) || {page:1,query:'',status:'',period:''});
+  } else if (id && ['history','records','personal','request'].includes(route)) {
+    action = 'submission.form';
+    payload = {submissionId:id};
+  } else if (route === 'request') {
+    action = 'master.employeeOptions';
+    payload = {};
+  } else if (route === 'dashboard') {
+    action = 'ui.bootstrap';
+    payload = dashboardPayload(ui.filters.get(route)?.period || boardMonth());
+  } else if (route === 'spkl') {
+    action = 'document.list';
+    payload = {type:'SPKL'};
+  } else if (route === 'report' || route === 'reportArchive') {
+    action = route === 'report' ? 'report.mine' : 'report.archiveList';
+    payload = {period:ui.filters.get(route)?.period || boardMonth()};
+  }
+  if (action) rpcCall(action,payload).catch(() => {});
+}
+
+let navPrepared;
+let navTimer;
+function prepareNavigation(event) {
+  if (event.pointerType === 'touch') return;
+  const target = event.target.closest('[data-route]');
+  if (!target || navPrepared === target) return;
+  clearTimeout(navTimer);
+  navPrepared = target;
+  navTimer = setTimeout(() => {
+    if (target.isConnected) prefetchSilemburRoute(target.dataset.route,target.dataset.id);
+  },160);
+}
+app.addEventListener('focusin',prepareNavigation);
+app.addEventListener('pointerover',prepareNavigation);
+app.addEventListener('pointerout',event => {
+  if (!navPrepared || !navPrepared.contains(event.target) ||
+      (event.relatedTarget?.nodeType && navPrepared.contains(event.relatedTarget))) return;
+  clearTimeout(navTimer);
+  navPrepared = null;
+});
+
 
 bootstrapPages();

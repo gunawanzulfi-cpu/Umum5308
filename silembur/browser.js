@@ -45,27 +45,48 @@ const uncachedPageReads = new Set([
   'profile.media','document.preview','document.download','attachment.download','report.archiveFile','audit.list'
 ]);
 let pagesWritesPending = 0;
+const submissionReads = ['ui.bootstrap','submission.list','submission.get','submission.form'];
+const affectedPageReads = {
+  'submission.saveDraft':submissionReads,
+  'submission.sendDraft':submissionReads,
+  'submission.submit':submissionReads,
+  'approval.finalize':[...submissionReads,'document.list','report.mine'],
+  'budget.update':['ui.bootstrap'],
+  'report.save':['ui.bootstrap','report.mine'],
+  'report.send':['ui.bootstrap','report.mine','report.archiveList'],
+  'attachment.upload':['report.mine'],
+  'document.generate':['document.list']
+};
+
+function invalidatePageReads(action) {
+  const affected = affectedPageReads[action];
+  if (!affected) { pagesReadCache.clear(); return; }
+  for (const [key,entry] of pagesReadCache) {
+    if (affected.includes(entry.action)) pagesReadCache.delete(key);
+  }
+}
 
 async function pagesTransport(request) {
   if (!cachedPageReads.has(request.action)) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
     pagesWritesPending++;
-    pagesReadCache.clear();
+    invalidatePageReads(request.action);
     try { return await pagesRemoteTransport(request); }
-    finally { pagesWritesPending--; pagesReadCache.clear(); }
+    finally { pagesWritesPending--; invalidatePageReads(request.action); }
   }
 
   const session = pagesSession?.current();
   const now = Date.now();
-  if (pagesWritesPending || !session?.accessToken || !(session.accessExpiresAt > now) || session.mustChangePassword) {
+  if (!session?.accessToken || !(session.accessExpiresAt > now) || session.mustChangePassword) {
     pagesReadCache.clear();
     return pagesRemoteTransport(request);
   }
+  if (pagesWritesPending) return pagesRemoteTransport(request);
   const key = JSON.stringify([session.accessToken,request.action,request.payload]);
   const existing = pagesReadCache.get(key);
   if (existing?.until > now) return existing.promise;
   if (pagesReadCache.size >= 24) pagesReadCache.delete(pagesReadCache.keys().next().value);
-  const entry = {until:Infinity};
+  const entry = {until:Infinity,action:request.action};
   entry.promise = pagesRemoteTransport(request).then(data => {
     entry.until = Date.now() + 20000;
     return data;
@@ -97,7 +118,6 @@ async function bootstrapPages() {
       location.replace(pagesPortalUrl);
     }
   });
-  app.innerHTML = '<main class="screen" role="status"><p>Memuat SILEMBUR…</p></main>';
   try {
     ui.initialDashboard = await rpcCall('ui.bootstrap');
     ui.identity = ui.initialDashboard.identity;
