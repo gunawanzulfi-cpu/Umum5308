@@ -683,11 +683,12 @@ async function openRevisedBudget() {
     const form = body.querySelector('form');
     form.addEventListener('submit',event => {
       event.preventDefault();
+      if (form.getAttribute('aria-busy') === 'true' || !form.reportValidity()) return;
+      const values = formValues(form);
       whileBusy(form,async () => {
-        const values = formValues(form);
         await rpcCall('budget.update',{gross:Number(values.gross),effectiveFrom:values.effectiveFrom,reference:values.reference},data.revision);
         document.querySelector('#confirm-dialog').close(); showNotice('Revisi pagu tersimpan.'); await go('dashboard');
-      });
+      },event.submitter,'Menyimpan pagu…');
     });
   } catch (error) { body.innerHTML = errorHtml(error); }
 }
@@ -886,6 +887,11 @@ function prepareNavigation(event) {
 }
 app.addEventListener('focusin',prepareNavigation);
 app.addEventListener('pointerover',prepareNavigation);
+app.addEventListener('pointerdown',event => {
+  if (event.pointerType !== 'touch') return;
+  const target = event.target.closest('[data-route]');
+  if (target) prefetchSilemburRoute(target.dataset.route,target.dataset.id);
+});
 app.addEventListener('pointerout',event => {
   if (!navPrepared || !navPrepared.contains(event.target) ||
       (event.relatedTarget?.nodeType && navPrepared.contains(event.relatedTarget))) return;
