@@ -45,19 +45,25 @@
     if (!silent && timer) { clearTimeout(timer); timer = null; }
   }
 
-  async function post(url, body) {
+  async function post(url, body, signal) {
     if (!url || /GANTI_/.test(url)) throw Object.assign(new Error('URL API belum diatur.'), { code: 'CONFIG_INCOMPLETE' });
     let response;
     try {
       response = await fetch(url, {
-        method: 'POST', credentials: 'omit', redirect: 'follow',
+        method: 'POST', credentials: 'omit', redirect: 'follow', signal,
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body)
       });
     } catch (error) {
+      if (signal && signal.aborted) throw error;
       throw Object.assign(new Error('Tidak dapat terhubung ke server. Periksa koneksi internet.'), { code: 'NETWORK' });
     }
     let envelope;
-    try { envelope = await response.json(); } catch (error) { envelope = null; }
+    try {
+      envelope = await response.json();
+    } catch (error) {
+      if (signal && signal.aborted) throw error;
+      envelope = null;
+    }
     if (!envelope || typeof envelope.ok !== 'boolean') {
       throw Object.assign(new Error('Server memberi respons yang tidak dikenali.'), { code: 'BAD_RESPONSE' });
     }
@@ -72,7 +78,7 @@
     throw error;
   }
 
-  const core = (action, body) => post(config.apiUrl, Object.assign({ action }, body || {}));
+  const core = (action, body, signal) => post(config.apiUrl, Object.assign({ action }, body || {}), signal);
 
   async function refresh() {
     const session = current();
