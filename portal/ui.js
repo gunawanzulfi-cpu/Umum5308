@@ -22,7 +22,7 @@
   settle();
   setTimeout(() => { $('boot').hidden = true; }, 4000);
 
-  // ---------- Login: tampil/sembunyikan password, status Memeriksa pada tombol, server lambat
+  // ---------- Login: tampil/sembunyikan password
   const pw = $('password');
   const toggle = $('pw-toggle');
   toggle.addEventListener('click', () => {
@@ -33,21 +33,6 @@
     pw.focus();
   });
   $('login-form').addEventListener('submit', () => { pw.type = 'password'; toggle.setAttribute('aria-pressed', 'false'); }, true);
-  const button = $('login-button');
-  let slowTimer = null;
-  watch(button, ['disabled'], () => {
-    clearTimeout(slowTimer);
-    if (button.disabled) {
-      button.textContent = 'Memeriksa…';
-      slowTimer = setTimeout(() => {
-        if (button.disabled) $('login-status').textContent = 'Server sedang lambat. Mohon tunggu, jangan muat ulang halaman.';
-      }, 8000);
-    } else {
-      button.textContent = 'Masuk';
-    }
-  });
-  const status = $('login-status');
-  watch(status, null, () => { status.classList.toggle('info', /^(Memeriksa|Server sedang lambat|Anda sudah keluar)/.test(status.textContent)); });
 
   // Datang dari aplikasi (sesi habis atau belum masuk): beri tahu tujuan setelah login.
   const next = new URLSearchParams(location.search).get('next') || '';

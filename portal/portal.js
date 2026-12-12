@@ -51,62 +51,104 @@
   // ---------- Login (PRD §6.2) ----------
   const saltCache = new Map();
   const SALT_KEY = 'portal-terpadu:salt:';
+  const LOGIN_CORE_TIMEOUT_MS = 20000;
+
+  async function requestLoginCore(action, payload) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), LOGIN_CORE_TIMEOUT_MS);
+    try {
+      return await Session.core(action, payload, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      const stage = action === 'salt' ? 'menyiapkan akun' : 'memeriksa login';
+      throw new Error('CORE belum merespons saat ' + stage + '. Silakan coba masuk lagi.');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   /** Salt tidak rahasia; disimpan di perangkat agar login berikutnya hemat satu panggilan server. */
   function fetchSalt(identifier, fresh) {
     const key = identifier.trim().toLowerCase();
     if (!key) return Promise.reject(new Error('Isi username atau email.'));
-    const stored = !fresh && localStorage.getItem(SALT_KEY + key);
-    if (stored && /^[a-f0-9]{32}$/.test(stored) && !saltCache.has(key)) saltCache.set(key, Promise.resolve(stored));
     if (fresh) saltCache.delete(key);
     if (!saltCache.has(key)) {
-      saltCache.set(key, Session.core('salt', { identifier: key })
-        .then(data => { try { localStorage.setItem(SALT_KEY + key, data.salt); } catch (error) { /* abaikan */ } return data.salt; })
-        .catch(error => { saltCache.delete(key); throw error; }));
+      let stored;
+      try { if (!fresh) stored = localStorage.getItem(SALT_KEY + key); } catch (error) { /* abaikan */ }
+      const readSalt = /^[a-f0-9]{32}$/i.test(stored || '')
+        ? Promise.resolve({ salt: stored, recheckOnFailure: true })
+        : requestLoginCore('salt', { identifier: key }).then(data => {
+          if (!data || typeof data.salt !== 'string' || !/^[a-f0-9]{32}$/i.test(data.salt)) {
+            throw new Error('CORE memberi respons login yang tidak dikenali.');
+          }
+          try { localStorage.setItem(SALT_KEY + key, data.salt); } catch (error) { /* abaikan */ }
+          return { salt: data.salt, recheckOnFailure: false };
+        });
+      const pending = readSalt.catch(error => {
+        if (saltCache.get(key) === pending) saltCache.delete(key);
+        throw error;
+      });
+      saltCache.set(key, pending);
     }
     return saltCache.get(key);
+  }
+
+  function setLoginStatus(message, info = false) {
+    const status = $('login-status');
+    status.classList.toggle('info', info);
+    status.textContent = message;
   }
 
   function showLogin(message) {
     $('app').hidden = true;
     $('login').hidden = false;
-    $('login-status').textContent = message || '';
+    setLoginStatus(message || '', true);
     $('identifier').focus();
   }
 
   async function signIn(event) {
     event.preventDefault();
     const button = $('login-button');
+    if (button.disabled) return;
     const identifier = $('identifier').value.trim().toLowerCase();
     const password = $('password').value;
-    if (!identifier || !password) { $('login-status').textContent = 'Isi username/email dan password.'; return; }
+    const remember = $('remember').checked;
+    if (!identifier || !password) { setLoginStatus('Isi username/email dan password.'); return; }
     button.disabled = true;
-    $('login-status').textContent = 'Memeriksa…';
+    button.textContent = 'Memeriksa…';
     try {
-      const attempt = async fresh => {
-        const salt = await fetchSalt(identifier, fresh);
-        return Session.core('login', { identifier, proof: await proof(password, salt), remember: $('remember').checked });
+      const attempt = async salt => {
+        setLoginStatus('Memeriksa password di perangkat…', true);
+        const loginProof = await proof(password, salt);
+        setLoginStatus('Menunggu hasil masuk dari CORE…', true);
+        return requestLoginCore('login', { identifier, proof: loginProof, remember });
       };
+      setLoginStatus('Menyiapkan akun melalui CORE…', true);
+      const cached = await fetchSalt(identifier);
+      const recheckSalt = cached.recheckOnFailure;
+      cached.recheckOnFailure = true;
       let data;
       try {
-        data = await attempt(false);
+        data = await attempt(cached.salt);
       } catch (error) {
         // Salt tersimpan bisa usang setelah ganti password; coba sekali dengan salt terbaru.
-        if (error.code !== 'INVALID_CREDENTIALS' || !localStorage.getItem(SALT_KEY + identifier)) throw error;
-        const old = localStorage.getItem(SALT_KEY + identifier);
-        localStorage.removeItem(SALT_KEY + identifier);
-        if (await fetchSalt(identifier, true) === old) throw error;
-        data = await attempt(false);
+        if (error.code !== 'INVALID_CREDENTIALS' || !recheckSalt) throw error;
+        setLoginStatus('Memeriksa ulang data akun di CORE…', true);
+        const fresh = await fetchSalt(identifier, true);
+        if (fresh.salt.toLowerCase() === cached.salt.toLowerCase()) throw error;
+        fresh.recheckOnFailure = true;
+        data = await attempt(fresh.salt);
       }
-      $('password').value = '';
       Session.save(data);
       Session.schedule();
       if (data.mustChangePassword) { openPortal(); return; }
       goNextOrPortal();
     } catch (error) {
-      $('password').value = '';
-      $('login-status').textContent = error.message || 'Login gagal.';
+      setLoginStatus(error.message || 'Login gagal.');
     } finally {
+      $('password').value = '';
       button.disabled = false;
+      button.textContent = 'Masuk';
     }
   }
 
@@ -286,7 +328,7 @@
         loadUsers();
       } else {
         const session = Session.current();
-        const salt = await fetchSalt(session.profile.username);
+        const { salt } = await fetchSalt(session.profile.username);
         const data = await Session.callCore('changePassword', { currentProof: await proof($('p-current').value, salt),
           newSalt: credential.salt, newHash: credential.hash, remember: session.remember });
         saltCache.clear();
