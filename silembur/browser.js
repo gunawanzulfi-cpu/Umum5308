@@ -55,7 +55,8 @@ async function bootstrapPages() {
   });
   app.innerHTML = '<main class="screen" role="status"><p>Memuat SILEMBUR…</p></main>';
   try {
-    ui.identity = await rpcCall('ui.context');
+    ui.initialDashboard = await rpcCall('ui.bootstrap');
+    ui.identity = ui.initialDashboard.identity;
     await go('dashboard');
   } catch (error) {
     clearSession();
