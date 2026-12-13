@@ -313,7 +313,7 @@
   async function savePassword(event) {
     event.preventDefault();
     const next = $('p-new').value;
-    if (next.length < 15) { $('password-status').textContent = 'Password minimal 15 karakter.'; return; }
+    if (Array.from(next).length < 4) { $('password-status').textContent = 'Password minimal 4 karakter.'; return; }
     if (next !== $('p-confirm').value) { $('password-status').textContent = 'Konfirmasi password tidak sama.'; return; }
     if (!passwordTarget && next === $('p-current').value) {
       $('password-status').textContent = 'Password baru harus berbeda dari password lama.'; return;
