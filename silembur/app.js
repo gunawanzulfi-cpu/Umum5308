@@ -756,6 +756,50 @@ function shareHolidaySelection(form,control) {
 
 function actualHoursText(hours) { return hours == null ? '—' : number.format(hours)+' jam'; }
 
+function reportClockMinutes(value) {
+  if (typeof value !== 'string' || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) return null;
+  return Number(value.slice(0,2))*60+Number(value.slice(3));
+}
+
+function reportRoundedMinutes(start,end) {
+  const from=reportClockMinutes(start),to=reportClockMinutes(end);
+  if (from === null || to === null || to <= from) return null;
+  return Math.max(0,Math.floor(to/60)*60-Math.ceil(from/60)*60);
+}
+
+function reportWordCountUi(text) {
+  const matches=String(text ?? '').trim().match(/[\p{L}\p{N}]+(?:[’'.-][\p{L}\p{N}]+)*/gu);
+  return matches ? matches.length : 0;
+}
+
+function bindReportActualInputs(root) {
+  root.querySelectorAll('form[data-report]').forEach(form => {
+    const start=form.querySelector('[name="start"]');
+    const end=form.querySelector('[name="end"]');
+    const duration=form.querySelector('[data-actual-duration]');
+    const outcome=form.querySelector('[name="hasilPekerjaan"]');
+    const wordCount=form.querySelector('[data-word-count]');
+    const approved=Number(form.dataset.approvedMinutes || 0);
+    const refreshDuration=() => {
+      const minutes=reportRoundedMinutes(start?.value,end?.value);
+      if (!duration) return;
+      if (minutes === null) duration.textContent='Masukkan jam format 24 jam HH:MM. Jam mulai dibulatkan ke atas dan jam selesai ke bawah.';
+      else if (!minutes) duration.textContent='Durasi setelah pembulatan harus sekurang-kurangnya 1 jam.';
+      else duration.textContent=`Durasi aktual: ${minutes/60} jam · Diperhitungkan: ${Math.min(approved,minutes)/60} jam dari ${approved/60} jam disetujui.`;
+    };
+    const refreshWords=() => {
+      const count=reportWordCountUi(outcome?.value);
+      if (wordCount) wordCount.textContent=`${count}/10 kata minimum`;
+      outcome?.setCustomValidity(count >= 10 ? '' : 'Hasil pekerjaan aktual wajib diisi minimal 10 kata.');
+    };
+    start?.addEventListener('input',refreshDuration);
+    end?.addEventListener('input',refreshDuration);
+    outcome?.addEventListener('input',refreshWords);
+    refreshDuration();
+    refreshWords();
+  });
+}
+
 async function openDurationAdjustment(route,record,line) {
   const body = documentDialog('Koreksi pengajuan lembur');
   const max = Math.floor(record.original.find(row => row.detailId === line.detailId)?.durationHours ?? line.durationHours);
@@ -878,14 +922,14 @@ async function requestDetailPage(route,id) {
 async function reportPage() {
   const f = filters('report',{period:boardMonth()});
   const records = await rpcCall('report.mine',{period:f.period});
-  const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}">
+  const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}" data-approved-minutes="${row.approvedMinutes ?? 0}">
     <div class="split"><h2>${esc(row.title ?? 'Jadwal disetujui')}</h2>${badge(row.status)}</div>
     <p class="muted">${esc(row.name ?? '')}${row.nip ? ` · ${esc(row.nip)}` : ''}${row.grade ? ` · ${esc(row.grade)}` : ''}</p>
     <p class="muted">${dateLabel(row.date)} · ${minutesText(row.approvedMinutes)} disetujui${row.holiday ? ' · Hari libur' : ''}</p>
     <p>${esc(row.task ?? '')}</p>
     ${row.actualMinutes == null ? '' : `<p class="muted">${esc(row.start)}–${esc(row.end)} WITA · ${minutesText(row.actualMinutes)} aktual · ${minutesText(row.payableMinutes)} diperhitungkan</p>`}
     ${row.reason ? `<p class="callout">${esc(row.reason)}</p>` : ''}
-    ${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="time" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="time" required'))}</div>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea>`)}
+    ${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 09:00" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 21:00" required'))}</div><p class="muted" data-actual-duration aria-live="polite"></p>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea><small class="muted" data-word-count aria-live="polite">0/10 kata minimum</small>`)}
       <div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan draf</button></div>` : `<p>${esc(row.outcome ?? 'Belum diisi')}</p>`}</form>
     ${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}
     ${ui.identity.attachmentsEnabled && row.editable ? uploadInput(row.approvalDetailId,'DETAIL_PERSETUJUAN') : ''}</div>`);
@@ -899,6 +943,7 @@ async function reportPage() {
     ${submit}${!ui.identity.evidenceConfigured || !ui.identity.documentsEnabled ? unavailable('Pengiriman memerlukan penyimpanan Drive privat dan ketentuan bukti.') : ''}</div>`, bind(root) {
     bindFilter(root,'report');
     bindUploads(root,'report');
+    bindReportActualInputs(root);
     const submitForm = root.querySelector('[data-report-submit]');
     submitForm?.addEventListener('submit',event => {
       event.preventDefault();
