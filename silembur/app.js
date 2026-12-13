@@ -4,7 +4,7 @@ const ui = {token: null, identity: null, route: '', params: {}, filters: new Map
 const money = new Intl.NumberFormat('id-ID', {style:'currency', currency:'IDR', maximumFractionDigits:0});
 const dates = new Intl.DateTimeFormat('id-ID', {day:'numeric', month:'short', year:'numeric', timeZone:'Asia/Makassar'});
 const number = new Intl.NumberFormat('id-ID');
-const statusNames = {DRAFT:'Draf', SUBMITTED:'Terkirim', ADMIN_REVIEW:'Dalam verifikasi', KPA_REVIEW:'Menunggu KPA',
+const statusNames = {LOCKED:'Dikunci',CANCELLED:'Dibatalkan',DRAFT:'Draf', SUBMITTED:'Terkirim', ADMIN_REVIEW:'Dalam verifikasi', KPA_REVIEW:'Menunggu KPA',
   REVISION_REQUIRED:'Perlu revisi', APPROVED:'Disetujui', PARTIALLY_APPROVED:'Disetujui sebagian', REJECTED:'Ditolak',
   INCOMPLETE:'Belum lengkap', VERIFIED:'Terverifikasi', PENDING:'Menunggu keputusan', FINAL:'Final', ACTIVE:'Aktif',
   READY_FOR_BATCH:'Siap nominatif', INCLUDED_IN_BATCH:'Dalam nominatif', ISSUED:'Terbit', VOID:'Batal'};
@@ -303,35 +303,47 @@ function trendChart(entries) {
     <div class="progress" aria-hidden="true"><span style="width:${row.gross / peak * 100}%"></span></div><strong>${amount(row.gross)}</strong></div>`).join('')}</div>`;
 }
 async function dashboardPage() {
-  const role = ui.identity.role;
-  const isPersonal = role === 'PEGAWAI';
-  const f = filters('dashboard', {period:boardMonth()});
-  const state = ui.initialDashboard?.dashboard?.period === f.period ? ui.initialDashboard : await rpcCall('ui.bootstrap',dashboardPayload(f.period));
-  ui.initialDashboard = null; ui.identity = state.identity;
+  const f = filters('dashboard',{period:boardMonth()});
+  const state = ui.initialDashboard?.dashboard?.period === f.period ? ui.initialDashboard :
+    await rpcCall('ui.bootstrap',dashboardPayload(f.period));
+  ui.initialDashboard = null;
+  ui.identity = state.identity;
   const {dashboard:data,position} = state;
-  const action = isPersonal ? routeButton('request', icon('plus') + ' Pengajuan baru', 'primary') : routeButton('records','Buka pengajuan','primary');
-  const hero = heading(`Dashboard ${roleTitle()}`, isPersonal ? 'Jadwal, pengajuan, dan laporan hasil kerja Anda.' :
-    'Pantau antrean pengajuan dan komitmen lembur satker.', isPersonal ? '' : action);
-  const queueRoute = isPersonal ? 'history' : 'records';
-  const filter = filterForm(monthField(f.period), isPersonal ? action : '');
-  if (isPersonal) {
-    const schedule = table(['Tanggal','Jam WITA','Status'], data.schedule.map(row => [dateLabel(row.date), `${esc(row.start)}–${esc(row.end)}`, badge(row.status)]), 'Jadwal saya');
-    return {html:`${hero}<div class="stack">${filter}<div class="metric-grid overview-metrics">
-      ${metricUi('Pengajuan dalam proses',number.format(data.pending),'clock','orange')}
-      ${metricUi('Jam disetujui',`${number.format(data.approvedMinutes / 60)} jam`,'calendar','green')}
-      ${metricUi('Estimasi netto pribadi',amount(data.net),'wallet')}
-      ${metricUi('Hasil kerja belum diisi',number.format(data.reportsDue),'file','orange')}</div>
-      <div class="overview-grid">${section('Jadwal saya', schedule, routeButton('personal','Lembur Saya','small'))}
-        ${section('Laporan individu', `<p class="muted">Lengkapi hasil pekerjaan berdasarkan jadwal yang disetujui.</p><p class="retry-row">${routeButton('report','Buka laporan','small')}</p>`)}</div>
-      ${section('Pengajuan saya', queueTable(data.queue, queueRoute), routeButton('history','Semua pengajuan','small'))}</div>`, bind:root => bindFilter(root,'dashboard')};
+  const personal = ui.identity.role === 'PEGAWAI';
+  const route = personal ? 'history' : 'records';
+  const action = personal ? routeButton('request',icon('plus')+' Pengajuan baru','primary') :
+    routeButton('records','Buka pengajuan','primary');
+  const toolbar = `<form class="controls compact-period" data-filter>${monthField(f.period)}
+    <button class="button" type="submit">Terapkan</button>${action}</form>`;
+  const head = heading('Dashboard '+roleTitle(),'',toolbar);
+  const pending = metricUi('Menunggu keputusan',number.format(data.pending),'clock','orange');
+  let main;
+  if (personal) {
+    const schedule = table(['Tanggal WITA','Durasi','Status'],data.schedule.map(row =>
+      [dateLabel(row.date),row.minutes ? minutesText(row.minutes) : '—',badge(row.status)]),'Jadwal saya');
+    main = `<div class="metric-grid overview-metrics">${pending}
+      ${metricUi('Jam disetujui',minutesText(data.approvedMinutes),'calendar','green')}
+      ${metricUi('Laporan perlu diisi',number.format(data.reportsDue),'file','orange')}
+      ${metricUi('Estimasi netto',amount(data.net),'wallet')}</div>
+      <div class="overview-grid">${section('Jadwal saya',schedule,routeButton('personal','Lembur Saya','small'))}
+      ${section('Pengajuan saya',queueTable(data.queue,route),routeButton('report','Buka laporan','small'))}</div>`;
+  } else {
+    const positionReady = position && !position.error;
+    const figures = positionReady ? annualMetrics(position) :
+      `${metricUi('Pagu tahunan',position?.scheduled ? amount(position.scheduled.gross) : '—','wallet','',position?.scheduled ? 'Terjadwal' : '')}
+       ${metricUi('Komitmen bruto','—','check')}${metricUi('Sisa pagu','—','wallet')}`;
+    const budget = positionReady ? budgetBar(position) :
+      position?.scheduled ? `<p class="muted">Pagu TA ${esc(position.scheduled.year)} mulai berlaku ${dateLabel(position.scheduled.date)} WITA.</p>` :
+      errorHtml(position?.error || {});
+    main = `<div class="metric-grid overview-metrics">${figures}${pending}</div>
+      <div class="overview-grid dashboard-officer">
+      ${section('Antrean keputusan',queueTable(data.queue,route))}
+      <div class="stack">${section('Posisi pagu satker',budget+revisedDashboardActions(ui.identity.role,f.period))}
+      <details class="panel compact-details"><summary>Komitmen menurut tanggal</summary>${trendChart(data.trend)}</details></div></div>`;
   }
-  const budget = position?.error ? errorHtml(position.error) : budgetBar(position);
-  const figures = position?.error ? '' : annualMetrics(position);
-  return {html:`${hero}<div class="stack">${filter}<div class="metric-grid overview-metrics">${figures}
-    ${metricUi('Menunggu keputusan',number.format(data.pending),'clock','orange')}</div>
-    <div class="overview-grid">${section('Komitmen menurut tanggal pelaksanaan', trendChart(data.trend))}${section('Posisi pagu satker',budget,revisedDashboardActions(role,f.period))}</div>
-    ${section('Antrean pengajuan',queueTable(data.queue,queueRoute),action)}</div>`, bind:root => bindFilter(root,'dashboard')};
+  return {html:head+'<div class="stack compact-dashboard">'+main+'</div>',bind:root => bindFilter(root,'dashboard')};
 }
+
 
 async function listPage(route, params) {
   if (params.id) return requestDetailPage(route, params.id);
@@ -340,10 +352,11 @@ async function listPage(route, params) {
   const data = await rpcCall('submission.list',submissionListPayload(route,f));
   const statuses = route === 'approval' ? ['KPA_REVIEW'] : route === 'verification' ? ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED'] :
     route === 'decisions' ? ['APPROVED','PARTIALLY_APPROVED','REJECTED'] : ['DRAFT','SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED','APPROVED','PARTIALLY_APPROVED','REJECTED'];
+  const exportAll = route === 'records' ? exportButton({type:'DAFTAR_PENGAJUAN'},'PDF Seluruh Pengajuan') : '';
   const action = (route === 'history' || (route === 'records' && ui.identity.role === 'ADMIN')) ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : '';
   const filter = filterForm((route === 'history' ? monthField(f.period,false) : '') +
     field('Cari pengajuan', input('query',f.query,'type="search" maxlength="150" placeholder="Judul atau ID"')) +
-    field('Status', `<select name="status">${['history','personal','records'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),action);
+    field('Status', `<select name="status">${['history','personal','records'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),action+exportAll);
   const shown = route === 'decisions' ? data.items.filter(row => statuses.includes(row.status)) : data.items;
   const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
   return {html:`${heading(titles[route],'Cari dan buka pengajuan yang dapat Anda akses.')}<div class="stack">${route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('history','Pengajuan Saya','small') : ''}${filter}
@@ -427,9 +440,10 @@ async function openDocPreview(query) {
     if (!body.isConnected) return;
     const allowed = !((query.type === 'SPKL' && ui.identity.role === 'KPA') || (query.type === 'DAFTAR_HADIR' && ui.identity.role !== 'ADMIN'));
     const enabled = allowed && ui.identity.documentsEnabled && data.rows.length > 0;
-    const formats = ['SPKL','DAFTAR_HADIR'].includes(query.type) ? ['PDF'] : ['PDF','XLSX'];
-    body.innerHTML = `<div class="split"><strong>${esc(data.title)}</strong>${badge('DRAFT')}</div><p>${esc(data.detail)}</p><p class="muted">${esc(data.note)}</p>
+    const formats = ['SPKL','DAFTAR_HADIR','DAFTAR_PENGAJUAN'].includes(query.type) ? ['PDF'] : ['PDF','XLSX'];
+    body.innerHTML = `<div class="split"><strong>${esc(data.title)}</strong>${badge(data.status ?? 'DRAFT')}</div><p>${esc(data.detail)}</p><p class="muted">${esc(data.note)}</p>
       ${table(data.headers,data.rows.map(row => row.map(value => esc(typeof value === 'number' ? number.format(value) : value))),data.title,'Tidak ada data untuk filter ini.')}
+      ${data.footnote ? '<p class="muted">'+esc(data.footnote)+'</p>' : ''}
       ${data.totals && data.rows.length ? `<p>Bruto ${amount(data.totals.money[2])} · PPh 21 ${amount(data.totals.money[3])} · Netto ${amount(data.totals.money[4])}</p>` : ''}
       ${enabled ? `<form class="stack"><div class="controls">${formats.map(format => `<button type="submit" class="button" value="${format}">Siapkan ${format === 'XLSX' ? 'Excel' : 'PDF'}</button>`).join('')}</div><div data-feedback tabindex="-1"></div><div data-file></div></form>` :
         !data.rows.length ? '' : (!allowed ? '<p class="muted">Pembuatan dokumen ini dilakukan Admin. File yang sudah tersedia dapat diunduh dari daftar dokumen.</p>' : unavailable('Penyimpanan Drive privat perlu dikonfigurasi untuk mengunduh dokumen.'))}`;
@@ -499,14 +513,18 @@ function draftRequired(label, control) {
   return field(label + '<span class="draft-required" aria-hidden="true">*</span>',control);
 }
 function draftRow(employees, line = {}) {
-  return `<fieldset class="draft-row"><legend>Jadwal peserta</legend><div class="ui-schedule-grid">
-    ${draftRequired('Peserta', employeeSelect(employees,line.employeeId))}${draftRequired('Tanggal WITA',input('date',line.date,'type="date" required'))}
-    ${draftRequired('Durasi (jam)',input('durationHours',line.durationHours,'type="number" min="1" max="23" step="1" required'))}</div>
-    <div class="field-grid">${draftRequired('Uraian pekerjaan',input('uraian',line.uraian,'required maxlength="4000"'))}
-    ${draftRequired('Target',input('target',line.target,'required maxlength="4000"'))}</div><div class="split draft-row-actions"><span data-duration class="muted"></span>
-    <div class="controls"><button type="button" class="button quiet small" data-copy>Salin jadwal</button><button type="button" class="button danger small" data-remove>Hapus</button></div></div></fieldset>`;
+  return `<fieldset class="draft-row"><legend class="sr-only">Rincian peserta</legend><div class="compact-participant">
+    ${draftRequired('Pegawai', employeeSelect(employees,line.employeeId))}
+    ${draftRequired('Tanggal WITA',input('date',line.date,'type="date" required'))}
+    ${draftRequired('Durasi (jam)',input('durationHours',line.durationHours,'type="number" min="1" max="8" step="1" required'))}
+    <label class="day-toggle"><input type="checkbox" name="holiday" ${line.holiday ? 'checked' : ''}>Hari libur</label>
+    <div class="controls"><button type="button" class="button quiet small" data-copy>Salin</button>
+    <button type="button" class="button danger small" data-remove>Hapus</button></div></div></fieldset>`;
 }
-function rowData(row) { return Object.fromEntries([...row.querySelectorAll('input,select')].map(node => [node.name,node.value])); }
+function rowData(row) {
+  return Object.fromEntries([...row.querySelectorAll('input,select')].map(node =>
+    [node.name,node.type === 'checkbox' ? node.checked : node.value]));
+}
 function syncDraft(form) {
   form.querySelectorAll('input[type="text"][required], input:not([type])[required], textarea[required]').forEach(node => {
     node.setCustomValidity(node.value && !node.value.trim() ? 'Isi kolom ini dengan teks.' : '');
@@ -515,7 +533,7 @@ function syncDraft(form) {
   const data = rows.map(row => {
     const details = rowData(row);
     details.durationHours = Number(details.durationHours);
-    row.querySelector('[data-duration]').textContent = details.durationHours ? details.durationHours + ' jam' : '';
+    row.querySelector('[name=durationHours]').max = details.holiday ? 8 : 6;
     return details;
   });
   form.querySelector('[data-draft-summary]').textContent = `${new Set(data.map(row => row.employeeId).filter(Boolean)).size} pegawai · ${
@@ -535,14 +553,14 @@ async function draftPage(id) {
   const list = ui.identity.role === 'ADMIN' ? 'records' : 'history';
   const initialRows = (record ? record.original : [{}]).map(row => draftRow(loaded?.employees || [],row)).join('');
   return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(list,'Daftar pengajuan'))}
-    <form class="flow-layout" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><p class="muted"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p><div class="field-grid">
+    <form class="flow-layout" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><div class="field-grid">
     ${draftRequired('Tim kegiatan',`<select name="teamId" required>${option('','Pilih tim',record?.teamId)}${teams.map(team => option(team.id,team.name,record?.teamId)).join('')}</select>`)}
     ${draftRequired('Judul kegiatan',input('judul',record?.judul,'required maxlength="4000"'))}</div>
-    ${draftRequired('Alasan lembur',`<textarea name="alasan" required maxlength="4000">${esc(record?.alasan)}</textarea>`)}</div>`)}
+    ${draftRequired('Uraian pekerjaan',`<textarea name="uraian" rows="2" required maxlength="4000">${esc(record?.uraian ?? record?.original[0]?.uraian)}</textarea>`)}</div>`)}
     ${section('Jadwal dan peserta',`<div data-employee-status role="status"></div><div class="stack" data-rows>${initialRows}</div>
-    <p class="retry-row"><button class="button" type="button" data-add>${icon('plus')} Tambah jadwal</button></p>`)}</div>
-    <aside class="stack flow-aside">${section('Ringkasan pengajuan',`<div class="stack"><p data-draft-summary aria-live="polite"></p>
-    <p class="callout">Jam mulai dan selesai WITA ditetapkan saat keputusan final.</p><div data-feedback tabindex="-1"></div><div class="header-actions">
+    <p class="retry-row"><button class="button" type="button" data-add>${icon('plus')} Tambah pegawai</button></p>`)}</div>
+    <aside class="stack flow-aside draft-summary">${section('Ringkasan pengajuan',`<div class="stack"><p data-draft-summary aria-live="polite"></p>
+    <p class="callout">Pegawai mengisi jam mulai dan selesai WITA pada laporan.</p><div data-feedback tabindex="-1"></div><div class="header-actions">
     <button type="submit" name="intent" value="submit" class="button primary">Kirim pengajuan</button><button type="submit" name="intent" value="save" class="button">Simpan draf</button></div></div>`)}</aside></form>`,
     bind(root) {
       const form = root.querySelector('[data-draft]');
@@ -592,7 +610,15 @@ async function draftPage(id) {
       syncDraft(form);
       if (!loaded) loadParticipants();
       else if (!ready()) participantsUnavailable('Belum ada peserta aktif di CORE.');
-      form.addEventListener('input',() => syncDraft(form));
+      form.addEventListener('input',event => {
+        const target = event.target;
+        if (target.name === 'date') {
+          const current = target.closest('fieldset');
+          const sameDate = [...host.querySelectorAll('fieldset')].find(row => row !== current && row.querySelector('[name=date]').value === target.value);
+          if (sameDate) current.querySelector('[name=holiday]').checked = sameDate.querySelector('[name=holiday]').checked;
+        }
+        shareHolidaySelection(form,target); syncDraft(form);
+      });
       form.querySelector('[data-add]').addEventListener('click',() => append({}));
       host.addEventListener('click',async event => {
         const row = event.target.closest('fieldset');
@@ -613,9 +639,9 @@ async function draftPage(id) {
           form.querySelector('[data-add]').focus();
           return;
         }
-        const {teamId,judul,alasan} = formValues(form);
+        const {teamId,judul,uraian} = formValues(form);
         if (send && !await confirmation('Kirim pengajuan?', 'Admin atau KPA akan menetapkan keputusan untuk jadwal ini.', 'Kirim pengajuan')) return;
-        const payload = {header:{teamId,judul,alasan},details,...(current ? {submissionId:current.submissionId} : {})};
+        const payload = {header:{teamId,judul,uraian},details,...(current ? {submissionId:current.submissionId} : {})};
         whileBusy(form,async () => {
           current = await rpcCall(send ? 'submission.sendDraft' : 'submission.saveDraft',payload,current?.version ?? 0);
           if (!form.isConnected) return;
@@ -645,8 +671,8 @@ function detailPanels(record,names) {
   return parts.join('');
 }
 function revisedDashboardActions(role, period) {
-  return '<div class="controls">' + exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai') +
-    exportButton({type:'REKAP_TIM',period},'Unduh Rekap Tim') +
+  return '<div class="controls position-actions">' + exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai') +
+    exportButton({type:'DAFTAR_PENGAJUAN',period},'PDF Pengajuan Bulan Ini') +
     (role === 'ADMIN' ? '<button type="button" class="button primary small" data-update-budget>Update Pagu Lembur</button>' +
       routeButton('master','Pengaturan','small') : '') + routeButton('audit','Audit','small') + '</div>';
 }
@@ -700,70 +726,153 @@ app.addEventListener('click',event => {
   if (event.target.closest('[data-update-budget]')) openRevisedBudget();
 });
 
-function revisedDecisionFields(record, names) {
-  return record.original.map(line => {
-    const legacy = record.proposal?.details.find(item => item.detailId === line.detailId);
-    const label = esc(names.get(line.employeeId) ?? line.employeeId) + ' · ' + dateLabel(line.date);
-    const hours = line.durationHours ? esc(line.durationHours) + ' jam diminta' : 'Durasi diminta tidak tersedia';
-    return '<fieldset class="draft-row" data-decision="'+esc(line.detailId)+'"><legend>'+label+'</legend>' +
-      '<p class="muted">'+hours+'</p><div class="ui-schedule-grid">' +
-      field('Keputusan','<select name="choice"><option value="">Pilih keputusan</option><option value="APPROVED">Setujui</option><option value="REJECTED">Tolak</option></select>') +
-      field('Mulai WITA',input('start',legacy?.start ?? line.start ?? '', 'type="time" step="3600"')) +
-      field('Selesai WITA',input('end',legacy?.end ?? line.end ?? '', 'type="time" step="3600"')) +
-      field('Alasan perubahan atau penolakan',input('reason','','maxlength="4000"')) + '</div></fieldset>';
-  }).join('');
+function durationRows(record,names) {
+  const rows = record.original.map(line => {
+    const max = Math.floor(line.durationHours);
+    return `<fieldset class="duration-decision" data-decision="${esc(line.detailId)}" data-requested="${max}"
+      data-date="${esc(line.date)}" data-holiday="${String(line.holiday === true)}">
+      <legend class="sr-only">${esc(names.get(line.employeeId) ?? line.employeeId)}</legend>
+      <div class="duration-person"><strong>${esc(names.get(line.employeeId) ?? line.employeeId)}</strong>
+      <small>${dateLabel(line.date)} · ${esc(line.durationHours)} jam diminta</small></div>
+      ${field('Keputusan','<select name="choice"><option value="APPROVED">Setujui</option><option value="REJECTED">Tolak</option></select>')}
+      ${field('Disetujui (jam)',input('durationHours',max,`type="number" min="1" max="${max}" step="1" required`))}
+      <label class="day-toggle"><input type="checkbox" name="holiday" ${line.holiday ? 'checked' : ''}>Hari libur</label>
+      <div data-reason hidden>${field('Alasan',input('reason','','maxlength="4000"'))}</div></fieldset>`;
+  });
+  return rows.join('');
+}
+
+function shareHolidaySelection(form,control) {
+  if (control.name !== 'holiday') return;
+  const row = control.closest('fieldset');
+  const date = row.dataset.date || row.querySelector('[name="date"]')?.value;
+  if (!date) return;
+  for (const sibling of form.querySelectorAll('fieldset')) {
+    const candidate = sibling.dataset.date || sibling.querySelector('[name="date"]')?.value;
+    if (candidate === date) sibling.querySelector('[name="holiday"]').checked = control.checked;
+  }
+}
+
+function actualHoursText(hours) { return hours == null ? '—' : number.format(hours)+' jam'; }
+
+async function openDurationAdjustment(route,record,line) {
+  const body = documentDialog('Koreksi pengajuan lembur');
+  const max = Math.floor(record.original.find(row => row.detailId === line.detailId)?.durationHours ?? line.durationHours);
+  body.innerHTML = `<form class="stack">
+    ${field('Durasi disetujui (jam)',input('durationHours',line.durationHours || max,`type="number" min="1" max="${max}" step="1" required`))}
+    <label class="day-toggle"><input type="checkbox" name="cancel" ${line.cancelled ? 'checked' : ''}>Batalkan lembur ini</label>
+    ${field('Alasan koreksi',input('reason','','maxlength="4000" required'))}
+    <div data-feedback tabindex="-1"></div><div><button class="button primary">Simpan koreksi</button></div></form>`;
+  const form = body.querySelector('form');
+  const sync = () => { form.elements.durationHours.disabled = form.elements.cancel.checked; };
+  sync();
+  form.elements.cancel.addEventListener('change',sync);
+  form.addEventListener('submit',event => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const values = formValues(form);
+    const cancel = form.elements.cancel.checked;
+    whileBusy(form,async () => {
+      await rpcCall('submission.adjust',{submissionId:record.submissionId,approvalDetailId:line.approvalDetailId,
+        cancel,...(cancel ? {} : {durationHours:Number(values.durationHours)}),reason:values.reason},record.version);
+      document.querySelector('#confirm-dialog').close();
+      showNotice('Koreksi tersimpan.');
+      await go(route,{id:record.submissionId});
+    });
+  });
 }
 
 async function requestDetailPage(route,id) {
   const {record,employees} = await rpcCall('submission.form',{submissionId:id});
   const names = new Map(employees.map(row => [row.employeeId,row.name]));
-  const editing = record.isRequester && ['DRAFT','REVISION_REQUIRED'].includes(record.status) && ui.identity.role !== 'KPA';
-  const canDecide = route === 'records' && ['ADMIN','KPA'].includes(ui.identity.role) &&
-    ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW'].includes(record.status);
-  const actions = routeButton(route,'Kembali') + (editing ? routeButton('request','Edit draf','primary',id) : '');
-  const form = canDecide ? '<form class="flow-layout" data-revised-decisions novalidate><div class="stack flow-workspace">' +
-    section('Keputusan per rincian','<div class="stack">'+revisedDecisionFields(record,names)+'</div>') + '</div><aside class="flow-aside">' +
-    section('Keputusan final','<div class="stack"><p>Jam yang disetujui dicatat dalam jam bulat WITA.</p><div data-preview></div><div data-feedback tabindex="-1"></div>' +
-    '<div class="header-actions"><button type="submit" name="intent" value="preview" class="button">Hitung dampak</button><button type="submit" name="intent" value="final" class="button primary">Tetapkan keputusan</button></div></div>') + '</aside></form>' : '';
-  return {html:heading(esc(record.judul),esc(teamName(record.teamId)),actions) + '<div class="stack">' +
-    section('Status pengajuan',badge(record.status) + (record.alasan ? '<p>'+esc(record.alasan)+'</p>' : '')) + form + detailPanels(record,names) + '</div>',
+  const role = ui.identity.role;
+  const official = role === 'ADMIN' || role === 'KPA';
+  const editableDraft = record.isRequester && ['DRAFT','REVISION_REQUIRED'].includes(record.status);
+  const canDecide = official && ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW'].includes(record.status);
+  const canAdjust = role === 'ADMIN' && !record.locked && ['APPROVED','PARTIALLY_APPROVED'].includes(record.status);
+  const titleActions = routeButton(route,'Kembali') +
+    (editableDraft ? routeButton('request','Edit draf','primary',id) : '')+
+    (official && record.status !== 'DRAFT' ? exportButton({type:'DAFTAR_PENGAJUAN',submissionId:id},'PDF Pengajuan') : '');
+  const original = table(['Pegawai','Tanggal WITA','Diminta','Jenis hari'],record.original.map(row => [
+    esc(names.get(row.employeeId) ?? row.employeeId),dateLabel(row.date),actualHoursText(row.durationHours),
+    row.holiday ? 'Hari libur' : row.holiday === false ? 'Hari kerja' : '—'
+  ]),'Rincian pengajuan');
+  const afterDecision = record.final ? table(['Pegawai','Tanggal WITA','Disetujui','Aktual','Diperhitungkan','Status',...(canAdjust ? ['Aksi'] : [])],
+    record.final.details.map(row => [esc(names.get(row.employeeId) ?? row.employeeId),row.date ? dateLabel(row.date) : '—',
+      actualHoursText(row.durationHours),actualHoursText(row.actualHours),actualHoursText(row.payableHours),
+      badge(row.cancelled ? 'CANCELLED' : row.decision)+(row.reason ? `<small class="table-sub">${esc(row.reason)}</small>` : ''),
+      ...(canAdjust ? [row.approvalDetailId ? `<button type="button" class="button small" data-adjust="${esc(row.approvalDetailId)}">Edit</button>` : ''] : [])
+    ]),'Keputusan') : '';
+  const decisionForm = canDecide ? `<form class="compact-decision stack" data-duration-decisions novalidate>
+    ${section('Keputusan per rincian',durationRows(record,names))}
+    ${section('Simpan keputusan',`<div data-preview role="status"></div><div data-feedback tabindex="-1"></div>
+      <div class="controls"><button class="button" type="submit" value="preview">Hitung dampak</button>
+      <button class="button primary" type="submit" value="commit">Tetapkan keputusan</button></div>`)}</form>` : '';
+  const lock = canAdjust ? '<form data-lock class="controls"><button class="button primary">Kunci pengajuan</button><div data-feedback tabindex="-1"></div></form>' : '';
+  return {html:heading(esc(record.judul),esc(teamName(record.teamId)),titleActions)+`<div class="stack">
+    ${section('Informasi kegiatan',badge(record.locked ? 'LOCKED' : record.status)+`<p>${esc(record.uraian ?? record.original[0]?.uraian ?? '')}</p>`)}
+    ${decisionForm || section('Rincian pengajuan',original)}
+    ${afterDecision ? section('Keputusan lembur',afterDecision+lock) : ''}</div>`,
     bind(root) {
-      const decisionsForm = root.querySelector('[data-revised-decisions]');
-      if (!decisionsForm) return;
+      root.addEventListener('click',event => {
+        const trigger = event.target.closest('[data-adjust]');
+        if (trigger && canAdjust) openDurationAdjustment(route,record,record.final.details.find(row => row.approvalDetailId === trigger.dataset.adjust));
+      });
+      const lockForm = root.querySelector('[data-lock]');
+      lockForm?.addEventListener('submit',async event => {
+        event.preventDefault();
+        if (!await confirmation('Kunci pengajuan?', 'Durasi dan pembatalan menjadi final.', 'Kunci')) return;
+        await whileBusy(lockForm,async () => {
+          await rpcCall('submission.lock',{submissionId:id},record.version);
+          showNotice('Pengajuan dikunci.');
+          await go(route,{id});
+        });
+      });
+      const form = root.querySelector('[data-duration-decisions]');
+      if (!form) return;
+      const fields = Array.from(form.querySelectorAll('[data-decision]'));
       function sync() {
-        for (const row of decisionsForm.querySelectorAll('[data-decision]')) {
-          const choice = row.querySelector('[name=choice]');
-          choice.required = true;
-          for (const control of row.querySelectorAll('[type=time]')) {
-            control.disabled = choice.value !== 'APPROVED';
-            control.required = !control.disabled;
-          }
-          row.querySelector('[name=reason]').required = choice.value === 'REJECTED';
+        for (const row of fields) {
+          const approved = row.querySelector('[name="choice"]').value === 'APPROVED';
+          const hours = row.querySelector('[name="durationHours"]');
+          const holiday = row.querySelector('[name="holiday"]');
+          hours.disabled = !approved;
+          hours.max = Math.min(Number(row.dataset.requested),holiday.checked ? 8 : 6);
+          const reason = row.querySelector('[name="reason"]');
+          reason.required = !approved || hours.value !== row.dataset.requested || String(holiday.checked) !== row.dataset.holiday;
+          row.querySelector('[data-reason]').hidden = !reason.required;
         }
       }
       sync();
-      decisionsForm.addEventListener('change',() => {sync(); decisionsForm.querySelector('[data-preview]').replaceChildren();});
-      decisionsForm.addEventListener('submit',async event => {
+      form.addEventListener('input',event => {
+        shareHolidaySelection(form,event.target);
+        sync();
+        form.querySelector('[data-preview]').replaceChildren();
+      });
+      form.addEventListener('submit',async event => {
         event.preventDefault();
-        if (!decisionsForm.reportValidity()) return;
-        const decisions = Array.from(decisionsForm.querySelectorAll('[data-decision]'),row => {
-          const values = rowData(row);
-          return {detailId:row.dataset.decision,decision:values.choice, ...(values.choice === 'APPROVED' ? {start:values.start,end:values.end} : {}),
-            ...(values.reason.trim() ? {reason:values.reason.trim()} : {})};
-        });
+        if (!form.reportValidity()) return;
         const preview = event.submitter?.value === 'preview';
-        if (!preview && !await confirmation('Tetapkan keputusan final?', 'Keputusan dicatat dan rincian yang disetujui langsung mengurangi sisa pagu.', 'Tetapkan')) return;
-        whileBusy(decisionsForm,async () => {
+        const decisions = fields.map(row => {
+          const values = rowData(row);
+          return {detailId:row.dataset.decision,decision:values.choice,holiday:values.holiday,
+            ...(values.choice === 'APPROVED' ? {durationHours:Number(values.durationHours)} : {}),reason:values.reason};
+        });
+        if (!preview && !await confirmation('Tetapkan keputusan?', 'Durasi yang disetujui membentuk komitmen pagu dan SPKL.', 'Tetapkan')) return;
+        await whileBusy(form,async () => {
           const result = await rpcCall(preview ? 'approval.preview' : 'approval.finalize',{submissionId:id,decisions},record.version);
           if (preview) {
-            decisionsForm.querySelector('[data-preview]').textContent = result.budget ? 'Komitmen baru '+amount(result.budget.candidateGross)+' · Sisa pagu '+amount(result.budget.remaining) : 'Seluruh rincian ditolak.';
+            form.querySelector('[data-preview]').textContent = result.budget ?
+              'Komitmen '+amount(result.budget.candidateGross)+' · Sisa pagu '+amount(result.budget.remaining) : 'Seluruh rincian ditolak.';
             return;
           }
-          showNotice('Keputusan final tersimpan.'); await go(route,{id});
+          showNotice('Keputusan tersimpan.');
+          await go(route,{id});
         });
       });
     }};
 }
+
 
 async function reportPage() {
   const f = filters('report',{period:boardMonth()});
@@ -771,10 +880,11 @@ async function reportPage() {
   const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}">
     <div class="split"><h2>${esc(row.title ?? 'Jadwal disetujui')}</h2>${badge(row.status)}</div>
     <p class="muted">${esc(row.name ?? '')}${row.nip ? ` · ${esc(row.nip)}` : ''}${row.grade ? ` · ${esc(row.grade)}` : ''}</p>
-    <p class="muted">${dateLabel(row.date)} · ${esc(row.start)}–${esc(row.end)} WITA</p>
-    <p>${esc(row.task ?? '')}${row.target ? ` · Target ${esc(row.target)}` : ''}</p>
+    <p class="muted">${dateLabel(row.date)} · ${minutesText(row.approvedMinutes)} disetujui${row.holiday ? ' · Hari libur' : ''}</p>
+    <p>${esc(row.task ?? '')}</p>
+    ${row.actualMinutes == null ? '' : `<p class="muted">${esc(row.start)}–${esc(row.end)} WITA · ${minutesText(row.actualMinutes)} aktual · ${minutesText(row.payableMinutes)} diperhitungkan</p>`}
     ${row.reason ? `<p class="callout">${esc(row.reason)}</p>` : ''}
-    ${row.editable ? `${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea>`)}
+    ${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="time" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="time" required'))}</div>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea>`)}
       <div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan draf</button></div>` : `<p>${esc(row.outcome ?? 'Belum diisi')}</p>`}</form>
     ${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}
     ${ui.identity.attachmentsEnabled && row.editable ? uploadInput(row.approvalDetailId,'DETAIL_PERSETUJUAN') : ''}</div>`);

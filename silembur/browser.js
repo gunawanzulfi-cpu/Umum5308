@@ -59,6 +59,8 @@ const affectedPageReads = {
   'submission.sendDraft':submissionReads,
   'submission.submit':submissionReads,
   'approval.finalize':[...submissionReads,'document.list','report.mine'],
+  'submission.adjust':[...submissionReads,'document.list','report.mine','report.archiveList'],
+  'submission.lock':submissionReads,
   'budget.update':['ui.bootstrap'],
   'report.save':['ui.bootstrap','report.mine'],
   'report.send':['ui.bootstrap','report.mine','report.archiveList'],
