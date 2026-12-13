@@ -703,10 +703,11 @@ async function openRevisedBudget() {
   const body = documentDialog('Update Pagu Lembur');
   try {
     const data = await rpcCall('budget.editContext');
-    const min = data.effectiveFrom && data.effectiveFrom > ui.identity.today ? data.effectiveFrom : ui.identity.today;
+    const min = ui.identity.today;
+    const effectiveFrom = data.effectiveFrom && data.effectiveFrom <= min ? data.effectiveFrom : min;
     body.innerHTML = '<p>Tahun anggaran '+esc(data.fiscalYear)+' · Revisi '+esc(data.revision)+'</p>' +
       '<form class="stack" data-budget-form>' + field('Pagu bruto (rupiah)',input('gross',data.gross ?? '', 'type="number" min="0" step="1" required')) +
-      field('Tanggal mulai berlaku WITA', input('effectiveFrom',min,'type="date" '+(data.revision ? 'min="'+esc(min)+'" ' : '')+'required')) +
+      field('Tanggal mulai berlaku WITA', input('effectiveFrom',effectiveFrom,'type="date" min="'+esc(min)+'" required')) +
       field('Referensi revisi',input('reference','','maxlength="4000" required')) +
       '<div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan revisi</button></div></form>';
     const form = body.querySelector('form');
