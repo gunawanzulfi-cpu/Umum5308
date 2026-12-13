@@ -785,7 +785,7 @@ function bindReportActualInputs(root) {
       if (!duration) return;
       if (minutes === null) duration.textContent='Masukkan jam format 24 jam HH:MM. Jam mulai dibulatkan ke atas dan jam selesai ke bawah.';
       else if (!minutes) duration.textContent='Durasi setelah pembulatan harus sekurang-kurangnya 1 jam.';
-      else duration.textContent=`Durasi aktual: ${minutes/60} jam · Diperhitungkan: ${Math.min(approved,minutes)/60} jam dari ${approved/60} jam disetujui.`;
+      else duration.textContent=`Durasi ${form.dataset.finished === 'true' ? 'aktual' : 'rencana'}: ${minutes/60} jam · Diperhitungkan: ${Math.min(approved,minutes)/60} jam dari ${approved/60} jam disetujui.`;
     };
     const refreshWords=() => {
       const count=reportWordCountUi(outcome?.value);
@@ -922,19 +922,19 @@ async function requestDetailPage(route,id) {
 async function reportPage() {
   const f = filters('report',{period:boardMonth()});
   const records = await rpcCall('report.mine',{period:f.period});
-  const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}" data-approved-minutes="${row.approvedMinutes ?? 0}">
+  const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}" data-approved-minutes="${row.approvedMinutes ?? 0}" data-finished="${row.finished}">
     <div class="split"><h2>${esc(row.title ?? 'Jadwal disetujui')}</h2>${badge(row.status)}</div>
     <p class="muted">${esc(row.name ?? '')}${row.nip ? ` · ${esc(row.nip)}` : ''}${row.grade ? ` · ${esc(row.grade)}` : ''}</p>
     <p class="muted">${dateLabel(row.date)} · ${minutesText(row.approvedMinutes)} disetujui${row.holiday ? ' · Hari libur' : ''}</p>
     <p>${esc(row.task ?? '')}</p>
-    ${row.actualMinutes == null ? '' : `<p class="muted">${esc(row.start)}–${esc(row.end)} WITA · ${minutesText(row.actualMinutes)} aktual · ${minutesText(row.payableMinutes)} diperhitungkan</p>`}
+    ${row.actualMinutes == null ? '' : `<p class="muted">${esc(row.start)}–${esc(row.end)} WITA · ${minutesText(row.actualMinutes)} ${row.finished ? 'aktual' : 'rencana'} · ${minutesText(row.payableMinutes)} diperhitungkan</p>`}
     ${row.reason ? `<p class="callout">${esc(row.reason)}</p>` : ''}
     ${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 09:00" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 21:00" required'))}</div><p class="muted" data-actual-duration aria-live="polite"></p>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea><small class="muted" data-word-count aria-live="polite">0/10 kata minimum</small>`)}
       <div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan draf</button></div>` : `<p>${esc(row.outcome ?? 'Belum diisi')}</p>`}</form>
     ${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}
     ${ui.identity.attachmentsEnabled && row.editable ? uploadInput(row.approvalDetailId,'DETAIL_PERSETUJUAN') : ''}</div>`);
   const report = records.find(row => row.reportId && row.editable && row.finished);
-  const submit = ui.identity.documentsEnabled && ui.identity.evidenceConfigured && report && ['INCOMPLETE','REVISION_REQUIRED','SUBMITTED','VERIFIED'].includes(report.reportStatus) ?
+  const submit = ui.identity.documentsEnabled && ui.identity.evidenceConfigured && report && records.some(row => row.finished) && ['INCOMPLETE','REVISION_REQUIRED','SUBMITTED','VERIFIED'].includes(report.reportStatus) ?
     `<form class="panel ui-action stack" data-report-submit="${esc(report.reportId)}" data-version="${report.version}">
     <div data-feedback tabindex="-1"></div><p>PDF laporan periode dan dokumentasi tersimpan di Drive privat dan tampil di Laporan Terkirim.</p>
     <div><button class="button primary" type="submit">Kirim dan arsipkan PDF</button></div></form>` : '';
