@@ -106,7 +106,7 @@ async function whileBusy(form, task, trigger, label = 'Memproses…') {
   const button = trigger || (focused?.tagName === 'BUTTON' && form.contains(focused) ? focused : null);
   const previous = button?.innerHTML;
   if (button) button.innerHTML = '<span class="silembur-spinner small" aria-hidden="true"></span> '+esc(label);
-  if (feedback) feedback.innerHTML = '<p class="muted inline-loading" role="status"><span class="silembur-spinner small" aria-hidden="true"></span>'+esc(label)+'</p>';
+  if (feedback) feedback.replaceChildren();
   form.setAttribute('aria-busy','true'); controls.forEach(node => { node.disabled = true; });
   try { await task(); if (feedback) feedback.innerHTML = ''; }
   catch (error) { if (feedback) { feedback.innerHTML = errorHtml(error); feedback.focus(); } else showNotice(error.message); }
