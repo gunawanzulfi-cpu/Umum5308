@@ -276,7 +276,7 @@ function bindFilter(root, route, params = {}) {
 function filterForm(body, action = '') { return `<form class="controls ui-filter" data-filter>${body}<button class="button" type="submit">Terapkan</button>${action ? `<div class="portal-filter-action">${action}</div>` : ''}</form>`; }
 function monthField(value, required = true) { return field('Bulan pelaksanaan', input('period', value, `type="month"${required ? ' required' : ''}`)); }
 function metricUi(label, value, iconName, tone = '', note = '') {
-  return `<article class="metric summary-metric"><div class="metric-label"><span>${label}</span><span class="tile ${tone}">${icon(iconName)}</span></div>
+  return `<article class="metric summary-metric"><div class="metric-label"><span>${label}</span></div>
     <strong class="metric-amount">${value}</strong>${note ? `<small>${note}</small>` : ''}</article>`;
 }
 function queueTable(items, route, description = 'Belum ada pengajuan') {
