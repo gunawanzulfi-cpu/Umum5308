@@ -42,31 +42,46 @@ async function pagesRemoteTransport(request) {
 const pagesReadCache = new Map();
 const cachedPageReads = new Set([
   'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
-  'report.mine','report.archiveList','document.list','master.list'
+  'report.mine','report.archiveList','document.list','master.list','dashboard.get','budget.summary',
+  'calendar.list','payment.list','report.queue','audit.list'
 ]);
 const navigationPageReads = new Set([
   'ui.bootstrap','submission.list','master.employeeOptions','report.mine','report.archiveList','document.list'
 ]);
 const uncachedPageReads = new Set([
-  'ui.context','ui.navigation','auth.me','budget.editContext','budget.summary','dashboard.get','approval.preview',
-  'profile.media','document.preview','document.download','attachment.download','report.archiveFile','audit.list'
+  'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview','profile.media',
+  'document.preview','document.download','attachment.download','report.archiveFile','payment.preview'
 ]);
 let pagesWritesPending = 0;
 let pagesWarmup = null;
-const submissionReads = ['ui.bootstrap','submission.list','submission.get','submission.form'];
+let pagesReadToken = null;
+const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
 const affectedPageReads = {
   'submission.saveDraft':submissionReads,
   'submission.sendDraft':submissionReads,
   'submission.submit':submissionReads,
-  'approval.finalize':[...submissionReads,'document.list','report.mine'],
-  'submission.adjust':[...submissionReads,'document.list','report.mine','report.archiveList'],
-  'submission.lock':submissionReads,
-  'budget.update':['ui.bootstrap'],
-  'report.save':['ui.bootstrap','report.mine'],
-  'report.send':['ui.bootstrap','report.mine','report.archiveList'],
-  'attachment.upload':['report.mine'],
-  'document.generate':['document.list']
+  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'review.start':submissionReads,
+  'review.returnForRevision':submissionReads,
+  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'budget.update':['ui.bootstrap','dashboard.get','budget.summary'],
+  'report.save':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
+  'report.send':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
+  'report.submit':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
+  'report.review':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
+  'attachment.upload':['report.mine','report.archiveList','report.queue'],
+  'document.generate':['document.list'],
+  'payment.finalizeBatch':['payment.list','payment.preview'],
+  'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get','calendar.list']
 };
+
+function silemburPageCacheTtl(action) {
+  return Infinity;
+}
 
 function invalidatePageReads(action) {
   const affected = affectedPageReads[action];
@@ -83,6 +98,12 @@ function pagesActiveReadToken() {
     ? session.accessToken : null;
 }
 
+function observePageReadToken(token) {
+  if (pagesReadToken === token) return;
+  pagesReadCache.clear();
+  pagesReadToken = token;
+}
+
 function pagesReadKey(token, action, payload) {
   const fields = Object.keys(payload).sort().map(field => [field,payload[field]]);
   return JSON.stringify([token,action,fields]);
@@ -93,9 +114,32 @@ function rememberPageRead(key, entry) {
   pagesReadCache.set(key,entry);
 }
 
+function clearSilemburPageCache(route, params = {}) {
+  const routeReads = {
+    dashboard:['ui.bootstrap','dashboard.get','budget.summary'],
+    request:params.id ? ['submission.form','submission.get'] : ['master.employeeOptions'],
+    history:['submission.list','submission.get','submission.form'],
+    records:['submission.list','submission.get','submission.form'],
+    personal:['submission.list','submission.get','submission.form'],
+    verification:['submission.list','submission.get','submission.form'],
+    approval:['submission.list','submission.get','submission.form'],
+    decisions:['submission.list','submission.get','submission.form'],
+    calendar:['calendar.list'], budget:['budget.summary'],
+    payment:['payment.list'], spkl:['document.list'], attendance:['document.list'],
+    report:['report.mine'], reportArchive:['report.archiveList'], reportQueue:['report.queue'],
+    master:['master.list'], accounts:['master.list'], audit:['audit.list'],
+    profile:['profile.media']
+  }[route] || [];
+  for (const [key,entry] of pagesReadCache) {
+    if (routeReads.includes(entry.action)) pagesReadCache.delete(key);
+  }
+  if (pagesWarmup) for (const action of routeReads) pagesWarmup.invalidated.add(action);
+}
+
 async function warmSilemburPages() {
   const token = pagesActiveReadToken();
   if (!ui.identity || document.hidden || !token || pagesWritesPending || pagesWarmup) return;
+  observePageReadToken(token);
   const scope = {invalidated:new Set()};
   pagesWarmup = scope;
   try {
@@ -106,7 +150,7 @@ async function warmSilemburPages() {
       if (!navigationPageReads.has(action) || scope.invalidated.has(action)) continue;
       const key = pagesReadKey(token,action,payload);
       if (pagesReadCache.get(key)?.until > now) continue;
-      rememberPageRead(key,{action,until:now+60000,promise:Promise.resolve(data)});
+      rememberPageRead(key,{action,until:now+silemburPageCacheTtl(action),promise:Promise.resolve(data)});
     }
   } catch (_) {
     // Older deployments and connection failures use the usual page requests.
@@ -118,6 +162,7 @@ async function warmSilemburPages() {
 async function pagesTransport(request) {
   if (!cachedPageReads.has(request.action)) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
+    // Mutations invalidate scoped reads. Unknown actions remain conservative.
     pagesWritesPending++;
     invalidatePageReads(request.action);
     try { return await pagesRemoteTransport(request); }
@@ -128,15 +173,17 @@ async function pagesTransport(request) {
   const now = Date.now();
   if (!token) {
     pagesReadCache.clear();
+    pagesReadToken = null;
     return pagesRemoteTransport(request);
   }
+  observePageReadToken(token);
   if (pagesWritesPending) return pagesRemoteTransport(request);
   const key = pagesReadKey(token,request.action,request.payload);
   const existing = pagesReadCache.get(key);
   if (existing?.until > now) return existing.promise;
   const entry = {until:Infinity,action:request.action};
   entry.promise = pagesRemoteTransport(request).then(data => {
-    entry.until = Date.now() + (navigationPageReads.has(request.action) ? 60000 : 20000);
+    entry.until = Date.now() + silemburPageCacheTtl(request.action);
     return data;
   },error => {
     if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);

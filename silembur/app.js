@@ -27,7 +27,7 @@ const paths = {grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   inbox:'M4 4h16l2 10v6H2v-6zM2 14h6l2 2h4l2-2h6', wallet:'M3 7h17v13H3zM3 7l15-4v4m-3 6h5',
   layers:'m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 5 9 5 9-5', users:'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-6 9v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2m1-14a3 3 0 0 1 0 6m2 2a5 5 0 0 1 3 4v2',
   menu:'M4 6h16M4 12h16M4 18h16', x:'m6 6 12 12M6 18 18 6', check:'m5 12 4 4 10-10', arrow:'M4 12h16m-7-7 7 7-7 7',
-  info:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-10v5m0-8h.01', logout:'M10 4H4v16h6m3-4 4-4-4-4m-5 4h12'};
+  info:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-10v5m0-8h.01', refresh:'M20 11a8 8 0 0 0-14.5-4L3 10m0-7v4h4m-3 6a8 8 0 0 0 14.5 4L21 14m0 7v-4h-4', logout:'M10 4H4v16h6m3-4 4-4-4-4m-5 4h12'};
 
 function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] ?? paths.info}"/></svg>`;
@@ -172,14 +172,29 @@ function shell(route) {
     <div class="sidebar-foot"><small>TA ${esc(ui.identity.fiscalYear)} · WITA</small><button type="button" class="nav-link" data-logout>${icon('logout')} Keluar</button></div></aside>
     <button class="drawer-scrim" type="button" tabindex="-1" aria-label="Tutup navigasi" hidden></button><div class="workspace"><header class="topbar">
     <button type="button" class="button quiet icon-button menu-trigger" aria-controls="sidebar" aria-expanded="false" aria-label="Buka navigasi">${icon('menu')}</button>
-    <div class="breadcrumb"><span>SILEMBUR</span><span>${titles[route]}</span></div><button type="button" class="profile button quiet" data-route="profile" aria-label="Buka profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
-    <span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${roleTitle()}</small></span></button></header>
+    <div class="breadcrumb"><span>SILEMBUR</span><span>${titles[route]}</span></div><div class="top-tools">
+    <button type="button" class="button quiet topbar-refresh" data-refresh-page>${icon('refresh')}<span>Muat ulang</span></button>
+    <button type="button" class="profile button quiet" data-route="profile" aria-label="Buka profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
+    <span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${roleTitle()}</small></span></button></div></header>
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
   app.querySelector('.sidebar').inert = mobile.matches;
   app.querySelector('.skip').addEventListener('click', event => { event.preventDefault(); app.querySelector('main').focus(); });
   app.querySelector('.menu-trigger').addEventListener('click', () => drawer(true));
   app.querySelector('.close-nav').addEventListener('click', () => drawer(false));
   app.querySelector('.drawer-scrim').addEventListener('click', () => drawer(false));
+  app.querySelector('[data-refresh-page]').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = `${icon('refresh')}<span>Memuat…</span>`;
+    try {
+      if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache(ui.route,ui.params);
+      await go(ui.route,ui.params,{keepScroll:true});
+    } finally {
+      button.disabled = false;
+      button.innerHTML = label;
+    }
+  });
   for (const button of app.querySelectorAll('[data-switch-app]')) {
     button.addEventListener('click', async () => {
       const targetModule = button.dataset.switchApp;

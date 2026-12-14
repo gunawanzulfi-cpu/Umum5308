@@ -143,6 +143,8 @@ tbody tr:hover { background: #f8fbfd; }
 .top-tools { justify-content: flex-end; display: flex; align-items: center; gap: 9px; }
 .top-tools select { border-color: var(--border); width: auto; min-height: 40px; padding-left: 8px; }
 .top-tools .button { border-color: var(--border); }
+.topbar-refresh { min-height: 40px; white-space: nowrap; }
+.topbar-refresh svg { width: 17px; height: 17px; }
 .topbar .button { border-color: #ffffff60; background: transparent; color: #fff; }
 .topbar .button:hover { background: #ffffff18; }
 .profile { display: flex; align-items: center; gap: 9px; padding-left: 9px; border-left: 1px solid #ffffff55; line-height: 1.2; }
@@ -181,6 +183,8 @@ dialog::backdrop { background: #132a42a0; }
   .top-tools .role-control { display: none; }
   .top-tools .profile { display: none; }
   .top-tools .icon-button, .icon-button { min-width: 44px; min-height: 44px; }
+  .topbar-refresh { min-width: 44px; min-height: 44px; justify-content: center; padding: 0 10px; }
+  .topbar-refresh span { display: none; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .page-head { align-items: flex-start; flex-direction: column; margin-bottom: 16px; }
   .two-col { grid-template-columns: minmax(0, 1fr); }
