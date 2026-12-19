@@ -542,36 +542,21 @@ function navRows(routes, active) {
   return disclosure('Fitur pribadi','users',[['history','Pengajuan & jadwal'],['calendar'],['report','Laporan hasil'],['profile']]);
 }
 function shell(route) {
-  document.body.classList.remove('nav-open');
   const role = ui.identity.role;
   const initials = (ui.identity.name ?? role).split(' ').slice(0,2).map(part => part[0]).join('');
-  const appLabels = { SPB: 'SIPERBA', PDJ: 'PERJADIN' };
-  const allowedApps = Array.isArray(ui.identity?.allowedApps)
-    ? ui.identity.allowedApps.filter(code => code && code !== 'LMB' && appLabels[code])
-    : [];
-  const switcherRows = [
-    ui.portalLoginUrl ? `<a class="nav-link" style="text-decoration:none" href="${esc(ui.portalLoginUrl)}" target="_top" rel="noopener">${icon('grid')}<span>Kembali ke Portal</span></a>` : '',
-    ...allowedApps.map(code => `<button class="nav-link" type="button" data-switch-app="${esc(code)}">${icon('arrow')}<span>${esc(appLabels[code])}</span></button>`)
-  ].filter(Boolean).join('');
-  app.innerHTML = `<a class="skip" href="#page">Lewati ke konten</a><div class="shell"><aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
-    <button type="button" class="sidebar-brand" data-route="dashboard">${brand()}</button><span class="brand-accent"></span>
-    <button type="button" class="button quiet icon-button close-nav" aria-label="Tutup navigasi">${icon('x')}</button>
-    <nav><div class="nav-group"><span class="nav-label">Ruang kerja ${roleTitle()}</span>${navRows(['dashboard', ...mainRoutes[role]], navigationActiveRoute(route))}</div>
-    ${switcherRows ? `<div class="nav-group"><span class="nav-label">Portal 5308</span>${switcherRows}</div>` : ''}</nav>
-    <div class="sidebar-foot"><small>TA ${esc(ui.identity.fiscalYear)} · WITA</small><button type="button" class="nav-link" data-logout>${icon('logout')} Keluar</button></div></aside>
-    <button class="drawer-scrim" type="button" tabindex="-1" aria-label="Tutup navigasi" hidden></button><div class="workspace"><header class="topbar">
-    <button type="button" class="button quiet icon-button menu-trigger" aria-controls="sidebar" aria-expanded="false" aria-label="Buka navigasi">${icon('menu')}</button>
+  const links = roleRoutes[role] || [];
+  app.innerHTML = `<a class="skip" href="#page">Lewati ke konten</a><div class="shell"><div class="workspace"><header class="topbar">
     <div class="breadcrumb"><span>SILEMBUR</span><span>${titles[route]}</span></div><div class="top-tools">
-    <button type="button" class="button quiet topbar-refresh" data-refresh-page>${icon('refresh')}<span>Refresh</span></button>
-    <button type="button" class="profile button quiet" data-route="profile" aria-label="Buka profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
-    <span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${roleTitle()}</small></span></button></div></header>
+    <button type="button" class="button quiet topbar-refresh" data-refresh-page aria-label="Refresh" title="Refresh">${icon('refresh')}<span>Refresh</span></button>
+    ${ui.portalLoginUrl ? `<button type="button" class="button quiet portal-return" data-return-portal aria-label="Kembali ke Portal" title="Kembali ke Portal">${icon('grid')}<span>Kembali ke Portal</span></button>` : ''}
+    <details class="profile-menu"><summary class="profile button quiet" aria-label="Menu profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span><span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${esc(roleTitle())}</small></span><span class="profile-menu-arrow" aria-hidden="true">⌄</span></summary>
+      <div class="profile-dropdown"><button type="button" data-route="profile">${icon('users')} Profil</button>
+      ${links.includes('master') ? `<button type="button" data-route="master">${icon('grid')} Pengaturan</button>` : ''}
+      ${links.includes('audit') ? `<button type="button" data-route="audit">${icon('file')} Audit</button>` : ''}
+      <button type="button" data-logout>${icon('logout')} Keluar</button></div></details></div></header>
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
-  app.querySelector('.sidebar').inert = true;
-  app.querySelector('.skip').addEventListener('click', event => { event.preventDefault(); app.querySelector('main').focus(); });
-  app.querySelector('.menu-trigger').addEventListener('click', () => drawer(true));
-  app.querySelector('.close-nav').addEventListener('click', () => drawer(false));
-  app.querySelector('.drawer-scrim').addEventListener('click', () => drawer(false));
-  app.querySelector('[data-refresh-page]').addEventListener('click', async event => {
+  app.querySelector('.skip').addEventListener('click',event => {event.preventDefault(); app.querySelector('main').focus();});
+  app.querySelector('[data-refresh-page]').addEventListener('click',async event => {
     const button = event.currentTarget;
     const label = button.innerHTML;
     button.disabled = true;
@@ -579,66 +564,37 @@ function shell(route) {
     try {
       if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache();
       await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
-    } finally {
-      button.disabled = false;
-      button.innerHTML = label;
-    }
+    } finally {button.disabled = false;button.innerHTML = label;}
   });
-  for (const button of app.querySelectorAll('[data-switch-app]')) {
-    button.addEventListener('click', async () => {
-      const targetModule = button.dataset.switchApp;
-      button.disabled = true;
-      try {
-        const result = await rpcCall('sso.switch', { module: targetModule });
-        const target = new URL(result.redirectUrl);
-        if (target.protocol !== 'https:' || target.hostname !== 'script.google.com' ||
-            !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(target.pathname) ||
-            !target.searchParams.has('sso_code') || !target.searchParams.has('state')) {
-          throw new Error('Alamat aplikasi tujuan tidak valid.');
-        }
-        navigateTop(target.href);
-      } catch (error) {
-        showNotice(error.message || 'Gagal berpindah aplikasi.');
-        button.disabled = false;
-      }
-    });
-  }
+  app.querySelector('[data-return-portal]')?.addEventListener('click',async () => {
+    if (!await confirmation('Kembali ke Portal?','Anda akan meninggalkan halaman SILEMBUR. Sesi Portal tetap aktif.','Kembali ke Portal')) return;
+    if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache();
+    navigateTop(ui.portalLoginUrl);
+  });
   const logout = app.querySelector('[data-logout]');
-  logout.addEventListener('click', async () => {
+  logout.addEventListener('click',async () => {
     logout.disabled = true;
     try {
+      if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache();
       await rpcCall('auth.logout');
       clearSession();
-      try { sessionStorage.removeItem('portal5308.lmb.session'); } catch (_) {}
-      loginScreen('Anda telah keluar dari SILEMBUR.', ui.portalLoginUrl);
-    }
-    catch (error) { showNotice(error.message); }
-    finally { logout.disabled = false; }
+      loginScreen('Anda telah keluar dari SILEMBUR.',ui.portalLoginUrl);
+    } catch (error) {showNotice(error.message);}
+    finally {logout.disabled = false;}
+  });
+  const profile = app.querySelector('.profile-menu');
+  profile.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && profile.open) {profile.open = false;profile.querySelector('summary')?.focus();}
   });
   upgradeVisualShell(route);
 }
-const mobile = matchMedia('(max-width: 800px)');
-function drawer(open) {
-  const sidebar = app.querySelector('.sidebar');
-  if (!sidebar) return;
-  const trigger = app.querySelector('.menu-trigger');
-  sidebar.classList.toggle('is-open', open);
-  sidebar.inert = !open;
-  document.body.classList.toggle('nav-open', open);
-  app.querySelector('.workspace').inert = open;
-  app.querySelector('.drawer-scrim').hidden = !open;
-  trigger.setAttribute('aria-expanded', String(open));
-  (open ? app.querySelector('.close-nav') : trigger).focus({preventScroll:true});
-}
-mobile.addEventListener('change', () => { if (app.querySelector('.sidebar')) drawer(false); });
-document.addEventListener('keydown', event => {
-  if (!document.body.classList.contains('nav-open')) return;
-  if (event.key === 'Escape') drawer(false);
-  if (event.key !== 'Tab') return;
-  const buttons = [...app.querySelectorAll('.sidebar button:not([disabled])')];
-  if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons.at(-1).focus(); }
-  if (!event.shiftKey && document.activeElement === buttons.at(-1)) { event.preventDefault(); buttons[0].focus(); }
+
+document.addEventListener('pointerdown',event => {
+  const profile = app.querySelector('.profile-menu[open]');
+  if (profile && !profile.contains(event.target)) profile.open = false;
 });
+
+
 app.addEventListener('click', event => {
   const action = event.target.closest('[data-route]');
   if (action) go(action.dataset.route, action.dataset.id ? {id:action.dataset.id} : {});
@@ -653,7 +609,7 @@ async function go(route, params = {}, options = {}) {
   const rebuild = route !== ui.route || !app.querySelector('#page');
   ui.route = route; ui.params = params;
   if (rebuild) shell(route);
-  else if (document.body.classList.contains('nav-open')) drawer(false);
+  else app.querySelector('.profile-menu')?.removeAttribute('open');
   const root = app.querySelector('#page');
   root.setAttribute('aria-busy','true');
   const preserveContent = options.preserveContent === true && root.querySelector('.screen-footer');
@@ -661,7 +617,7 @@ async function go(route, params = {}, options = {}) {
   if (preserveContent) {
     root.insertAdjacentHTML('afterbegin','<p class="muted" role="status" data-route-progress><span class="flow-spinner" aria-hidden="true"></span> Memperbarui data…</p>');
   } else {
-    root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
+    root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Sedang memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
   }
   ui.pageLoadTiming = {route,status:'loading',browserMs:0};
   renderRpcMonitor();
@@ -715,7 +671,8 @@ function upgradeVisualShell(route) {
   brandButton.setAttribute('aria-label', 'Dashboard SILEMBUR');
   const group = document.createElement('div');
   group.className = 'visual-header-brand';
-  group.append(menu, brandButton);
+  if (menu) group.append(menu);
+  group.append(brandButton);
   header.prepend(group);
   header.querySelector('.breadcrumb').hidden = true;
 
@@ -1042,7 +999,6 @@ async function listPage(route, params) {
     route === 'decisions' ? ['APPROVED','PARTIALLY_APPROVED','REJECTED'] : ['DRAFT','SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED','APPROVED','PARTIALLY_APPROVED','REJECTED'];
   const employeeScope = ui.identity.role === 'PEGAWAI' && ['history','personal'].includes(route);
   const scopeSwitch = employeeScope ? routeSwitch('Cakupan pengajuan', [['history','Saya ajukan'],['personal','Melibatkan saya']],route) : '';
-  const exportAll = route === 'records' ? exportButton({type:'DAFTAR_PENGAJUAN'},'PDF Seluruh Pengajuan') : '';
   const action = employeeScope || route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : '';
   const activeFilters = [
     ...(f.period ? [`Bulan · ${monthContext(f.period)}`] : []),
@@ -1053,7 +1009,7 @@ async function listPage(route, params) {
   const resetFilter = hasActiveFilters ? '<button class="button quiet" type="button" data-clear-filter>Hapus filter</button>' : '';
   const filter = filterForm((route === 'history' ? monthField(f.period,false) : '') +
     field('Cari pengajuan', input('query',f.query,'type="search" maxlength="150" placeholder="Judul atau ID"')) +
-    field('Status', `<select name="status">${['history','personal','records','decisions'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),action+exportAll,resetFilter);
+    field('Status', `<select name="status">${['history','personal','records','decisions'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),'',resetFilter);
   const shown = route === 'decisions' ? data.items.filter(row => statuses.includes(row.status)) : data.items;
   const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
   const descriptions = {history:'Pengajuan yang Anda buat.',personal:'Pengajuan yang melibatkan Anda sebagai peserta.',records:'Daftar pengajuan sesuai akses Anda.',verification:'Pengajuan yang menunggu pemeriksaan Admin.',approval:'Pengajuan yang menunggu keputusan KPA.',decisions:'Seluruh keputusan final, termasuk persetujuan sebagian dan penolakan.'};
@@ -1061,7 +1017,7 @@ async function listPage(route, params) {
   const emptyTitle = hasActiveFilters ? 'Tidak ada hasil yang cocok' : route === 'history' ? 'Belum ada pengajuan' : 'Tidak ada pengajuan pada daftar ini';
   const emptyDescription = hasActiveFilters ? 'Ubah kriteria pencarian atau hapus filter untuk melihat daftar.' : descriptions[route];
   const emptyAction = hasActiveFilters ? '<button class="button" type="button" data-clear-filter>Hapus filter</button>' :
-    route === 'history' ? routeButton('request',`${icon('plus')} Buat pengajuan`,'primary') : '';
+    '';
   const pageTitle = employeeScope ? 'Pengajuan & jadwal saya' : titles[route];
   return {html:`${heading(pageTitle,descriptions[route] || 'Cari pengajuan yang dapat Anda akses.',action)}${scopeSwitch}${route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('history','Pengajuan Saya','small') : ''}<div class="stack">${filter}${filterContext}
     ${section(titles[route],`${queueTable(shown,route,emptyTitle,emptyDescription,emptyAction)}<nav class="split pagination" aria-label="Navigasi halaman" tabindex="-1"><span aria-live="polite">Halaman ${data.page} dari ${pages} · ${data.total} data</span><div class="controls">
@@ -1125,6 +1081,71 @@ for (const route of ['history','personal','records']) pages[route] = params => l
 
 function exportButton(query,label='Pratinjau',style='small') {
   return `<button type="button" class="button ${style}" data-export="${esc(JSON.stringify(query))}">${label}</button>`;
+}
+
+function spklViewButton(row,label='Lihat SPKL') {
+  if (!row.documentId && ui.identity.role === 'KPA') return '<span class="muted">PDF belum tersedia</span>';
+  const {approvalId,documentId,number,date,title,decisionVersion} = row;
+  return `<button type="button" class="button small" data-spkl="${esc(JSON.stringify({approvalId,documentId,number,date,title,decisionVersion}))}">${esc(label)}</button>`;
+}
+
+function spklFilename(row, identity) {
+  const safe = value => String(value ?? '').normalize('NFC').replace(/[^\p{L}\p{N}-]+/gu,'-').replace(/^-+|-+$/g,'').slice(0,95);
+  const months = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  const romans = ['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
+  const issued = /\/([IVX]+)\/(\d{4})$/.exec(row.number || '');
+  const index = issued ? romans.indexOf(issued[1]) : -1;
+  const time = new Date(row.date);
+  const fallback = Number.isFinite(time.getTime()) ? new Intl.DateTimeFormat('id-ID',{month:'long',year:'numeric',timeZone:'Asia/Makassar'}).formatToParts(time) : [];
+  const month = index >= 0 ? months[index] : fallback.find(part => part.type === 'month')?.value || 'Bulan';
+  const year = index >= 0 ? issued[2] : fallback.find(part => part.type === 'year')?.value || 'Tahun';
+  const person = identity.role === 'PEGAWAI' ? identity.name : row.title;
+  return `SPKL_${safe(row.number) || 'TanpaNomor-'+safe(row.approvalId)}_${safe(person) || 'SPKL'}_${month}_${year}.pdf`;
+}
+
+async function loadSpklPdf(row) {
+  if (!row.documentId) {
+    if (ui.identity.role === 'KPA' || !ui.identity.documentsEnabled) throw new Error('PDF belum tersedia. Hubungi Admin.');
+    const query = {type:'SPKL',approvalId:row.approvalId};
+    const preview = await rpcCall('document.preview',query);
+    if (!preview.rows?.length) throw new Error('Rincian SPKL belum tersedia.');
+    const artifact = await rpcCall('document.generate',{query,format:'PDF',datasetId:preview.datasetId});
+    row.documentId = artifact.documentId;
+  }
+  const file = await rpcCall('document.download',{documentId:row.documentId});
+  if (file.mimeType !== 'application/pdf' || !file.base64) throw new Error('Berkas PDF tidak valid.');
+  return {base64:file.base64,mimeType:file.mimeType,name:spklFilename(row,ui.identity)};
+}
+
+function waitForSpklViewer(viewer) {
+  return new Promise((resolve,reject) => {
+    const timer = setTimeout(() => {window.removeEventListener('message',ready);reject(new Error('Penampil PDF tidak dapat dibuka.'));},15000);
+    function ready(event) {
+      if (event.origin !== location.origin || event.source !== viewer || event.data?.type !== 'silembur-spkl-ready') return;
+      clearTimeout(timer); window.removeEventListener('message',ready); resolve();
+    }
+    window.addEventListener('message',ready);
+  });
+}
+
+async function openSpklPdf(button) {
+  if (button.disabled) return;
+  const row = JSON.parse(button.dataset.spkl);
+  const viewer = window.open(new URL('spkl-viewer.html',location.href).href,'_blank');
+  if (!viewer) {showNotice('Izinkan pembukaan tab baru untuk melihat SPKL.');return;}
+  button.disabled = true;
+  const ready = waitForSpklViewer(viewer);
+  try {
+    const [,file] = await Promise.all([ready,loadSpklPdf(row)]);
+    if (!viewer.closed) viewer.postMessage({type:'silembur-spkl-file',file},location.origin);
+  } catch (error) {
+    const connected = await ready.then(() => true,() => false);
+    if (connected && !viewer.closed) viewer.postMessage({type:'silembur-spkl-error',message:error.message || 'Gagal memuat PDF.'},location.origin);
+    else showNotice(error.message || 'Gagal memuat PDF.');
+  } finally {
+    if (button.isConnected) button.dataset.spkl = JSON.stringify(row);
+    button.disabled = false;
+  }
 }
 let currentPrivateDownloadUrl = null;
 function privateDownloadLink(target,data) {
@@ -1221,7 +1242,7 @@ function documentDialog(title) {
   }
   modal.classList.add('wide-dialog');
   modal.dataset.busy = 'false';
-  modal.innerHTML = `<div class="split"><h2 id="confirm-title">${esc(title)}</h2><form method="dialog"><button class="button" type="submit" data-document-close autofocus>Tutup</button></form></div><div data-document-body class="stack"><p data-document-status role="status" aria-live="polite" aria-atomic="true">Memuat data dari Apps Script…</p></div>`;
+  modal.innerHTML = `<div class="split"><h2 id="confirm-title">${esc(title)}</h2><form method="dialog"><button class="button" type="submit" data-document-close autofocus>Tutup</button></form></div><div data-document-body class="stack"><p data-document-status role="status" aria-live="polite" aria-atomic="true">Sedang memuat data…</p></div>`;
   modal.addEventListener('close',() => modal.classList.remove('wide-dialog'),{once:true});
   modal.showModal();
   return modal.querySelector('[data-document-body]');
@@ -1229,7 +1250,7 @@ function documentDialog(title) {
 async function openDocPreview(query) {
   const body = documentDialog('Pratinjau dokumen');
   if (!body) return;
-  await withDocumentDialogBusy(body,'Memuat pratinjau dokumen dari Apps Script…',async () => {
+  await withDocumentDialogBusy(body,'Sedang memuat data…',async () => {
     const data = await rpcCall('document.preview',query);
     if (!body.isConnected || !body.closest('dialog')?.open) return;
     const allowed = !((query.type === 'SPKL' && ui.identity.role === 'KPA') || (query.type === 'DAFTAR_HADIR' && ui.identity.role !== 'ADMIN'));
@@ -1260,7 +1281,7 @@ async function openDocPreview(query) {
 async function openFile(action,payload) {
   const body = documentDialog('Unduhan privat');
   if (!body) return;
-  await withDocumentDialogBusy(body,'Mengambil berkas dari Drive privat…',async () => {
+  await withDocumentDialogBusy(body,'Sedang memuat data…',async () => {
     const file = await rpcCall(action,payload);
     if (!body.isConnected || !body.closest('dialog')?.open) return;
     body.innerHTML = `<p data-document-status role="status" aria-live="polite" aria-atomic="true">File siap diunduh.</p><div data-file></div>`;
@@ -1297,9 +1318,10 @@ function bindUploads(root,route) {
 }
 
 app.addEventListener('click',event => {
-  const action = event.target.closest('[data-export],[data-download],[data-attachment]');
+  const action = event.target.closest('[data-spkl],[data-export],[data-download],[data-attachment]');
   if (!action) return;
-  if (action.dataset.export) openDocPreview(JSON.parse(action.dataset.export));
+  if (action.dataset.spkl) openSpklPdf(action);
+  else if (action.dataset.export) openDocPreview(JSON.parse(action.dataset.export));
   else if (action.dataset.download) openFile('document.download',{documentId:action.dataset.download});
   else openFile('attachment.download',{attachmentId:action.dataset.attachment});
 });
@@ -1491,10 +1513,10 @@ async function recordsPage(route) {
   if (route === 'spkl') {
     const docs = await rpcCall('document.list',{type:'SPKL'});
     const rows = docs.map(row => {
-      const archive = row.artifacts.map(item =>
-        '<button type="button" class="button small" data-download="'+esc(item.documentId)+'">PDF '+dateLabel(item.generatedAt)+'</button>').join(' ');
+      const archive = row.artifacts.filter(item => item.documentId !== row.documentId).map(item =>
+        spklViewButton({...row,documentId:item.documentId},'PDF '+dateLabel(item.generatedAt))).join(' ');
       return [esc(row.title),esc(row.number ?? '—'),dateLabel(row.date),badge(row.status),
-        exportButton({type:'SPKL',approvalId:row.approvalId})+(archive ? '<div class="controls">'+archive+'</div>' : '')];
+        spklViewButton(row)+(archive ? '<div class="controls">'+archive+'</div>' : '')];
     });
     return {html:heading('SPKL')+section('Surat Perintah Kerja Lembur',
       table(['Pengajuan','Nomor surat','Tanggal keputusan','Status','Aksi'],rows,'Daftar SPKL','Belum ada SPKL'))};

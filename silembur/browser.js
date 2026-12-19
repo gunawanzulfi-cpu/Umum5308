@@ -42,12 +42,14 @@ const pagesReadCache = new Map();
 const cachedPageReads = new Set([
   'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.mine','report.archiveList','document.list','master.list','dashboard.get','budget.summary',
-  'calendar.list','payment.list','report.queue','audit.list','profile.media'
+  'calendar.list','payment.list','report.queue','audit.list','profile.media','document.download'
 ]);
 const uncachedPageReads = new Set([
   'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview',
-  'document.preview','document.download','attachment.download','report.archiveFile','payment.preview'
+  'document.preview','attachment.download','report.archiveFile','payment.preview'
 ]);
+const pageCacheStorageKey = 'silembur:read-cache:v7';
+const memoryOnlyReads = new Set(['profile.media','document.download']);
 let pagesWritesPending = 0;
 let pagesReadAccount = null;
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
@@ -55,14 +57,14 @@ const affectedPageReads = {
   'submission.saveDraft':submissionReads,
   'submission.sendDraft':submissionReads,
   'submission.submit':submissionReads,
-  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
-  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
   'review.start':submissionReads,
   'review.returnForRevision':submissionReads,
-  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
-  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
-  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
-  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','report.mine','report.archiveList'],
+  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
   'budget.update':['ui.bootstrap','dashboard.get','budget.summary'],
   'report.save':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
   'report.send':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
@@ -82,6 +84,39 @@ function invalidatePageReads(action) {
   }
 }
 
+function eraseStoredPageReads() {
+  try { sessionStorage.removeItem(pageCacheStorageKey); } catch (_) { /* Storage is optional. */ }
+}
+
+function persistPageReads() {
+  if (!pagesReadAccount) { eraseStoredPageReads(); return; }
+  const entries = [];
+  for (const [key,entry] of pagesReadCache) {
+    if (entry.ready && !memoryOnlyReads.has(entry.action)) entries.push([key,entry.action,entry.data]);
+  }
+  try { sessionStorage.setItem(pageCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,entries})); }
+  catch (_) { eraseStoredPageReads(); }
+}
+
+function initializeSilemburPageCache() {
+  pagesReadAccount = pagesActiveReadAccount();
+  pagesReadCache.clear();
+  // A new navigation from Portal must fetch current data. Only a reload restores this tab's snapshot.
+  const reload = typeof performance !== 'undefined' && performance.getEntriesByType?.('navigation')?.[0]?.type === 'reload';
+  if (!reload || !pagesReadAccount) { eraseStoredPageReads(); return; }
+  try {
+    const snapshot = JSON.parse(sessionStorage.getItem(pageCacheStorageKey) || 'null');
+    if (snapshot?.account !== pagesReadAccount || snapshot.pending || !Array.isArray(snapshot.entries)) {
+      eraseStoredPageReads(); return;
+    }
+    for (const [key,action,data] of snapshot.entries) {
+      if (typeof key !== 'string' || !cachedPageReads.has(action) || memoryOnlyReads.has(action)) continue;
+      if (JSON.parse(key)[0] !== pagesReadAccount) continue;
+      pagesReadCache.set(key,{action,data,ready:true,promise:Promise.resolve(data)});
+    }
+  } catch (_) { pagesReadCache.clear(); eraseStoredPageReads(); }
+}
+
 function pagesActiveReadAccount() {
   const session = pagesSession?.current();
   if (!session?.accessToken || session.mustChangePassword || !session.profile?.username) return null;
@@ -92,6 +127,7 @@ function pagesActiveReadAccount() {
 function observePageReadAccount(account) {
   if (pagesReadAccount === account) return;
   pagesReadCache.clear();
+  eraseStoredPageReads();
   pagesReadAccount = account;
 }
 
@@ -102,6 +138,7 @@ function pagesReadKey(account, action, payload) {
 
 function clearSilemburPageCache() {
   pagesReadCache.clear();
+  eraseStoredPageReads();
   if (typeof ui !== 'undefined') ui.initialDashboard = null;
 }
 
@@ -110,6 +147,7 @@ async function pagesTransport(request) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
     // Confirmed writes invalidate the relevant stored reads.
     pagesWritesPending++;
+    persistPageReads();
     try {
       const data = await pagesRemoteTransport(request);
       invalidatePageReads(request.action);
@@ -118,7 +156,7 @@ async function pagesTransport(request) {
       // A disconnected request may have completed on the server.
       if (['TRANSPORT','INTERNAL_ERROR'].includes(error.code)) invalidatePageReads(request.action);
       throw error;
-    } finally { pagesWritesPending--; }
+    } finally { pagesWritesPending--; persistPageReads(); }
   }
 
   const account = pagesActiveReadAccount();
@@ -134,7 +172,14 @@ async function pagesTransport(request) {
     return existing.promise;
   }
   const entry = {action:request.action};
-  entry.promise = pagesRemoteTransport(request).catch(error => {
+  entry.promise = pagesRemoteTransport(request).then(data => {
+    if (pagesReadCache.get(key) === entry) {
+      entry.data = data;
+      entry.ready = true;
+      if (!memoryOnlyReads.has(entry.action)) persistPageReads();
+    }
+    return data;
+  },error => {
     if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);
     throw error;
   });
@@ -154,7 +199,17 @@ async function bootstrapPages() {
     location.replace(pagesPortalUrl);
     return;
   }
+  initializeSilemburPageCache();
   const pagesAccount = pagesSession.current()?.profile?.username;
+  window.addEventListener?.('pageshow',event => {
+    if (!event.persisted || !ui.identity) return;
+    if (!pagesSession.requireLogin()) return;
+    if (pagesSession.current()?.profile?.username !== pagesAccount || pagesSession.current()?.mustChangePassword) {
+      clearSession(); location.replace(pagesPortalUrl); return;
+    }
+    clearSilemburPageCache();
+    go('dashboard',{}, {preserveContent:true});
+  });
   pagesSession.onChange(session => {
     observePageReadAccount(pagesActiveReadAccount());
     if (!session || session.mustChangePassword || session.profile?.username !== pagesAccount) {
