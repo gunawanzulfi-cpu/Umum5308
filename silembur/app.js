@@ -1,6 +1,8 @@
 'use strict';
 const app = document.querySelector('#app');
-const ui = {token: null, identity: null, route: '', params: {}, filters: new Map(), sequence: 0, pendingWrites: new Map()};
+const ui = {token: null, identity: null, route: '', params: {}, filters: new Map(), sequence: 0, pendingWrites: new Map(),
+  rpcRecords: [], rpcTotal: 0, rpcActive: 0, rpcBackendTimings: new Map(), pageLoadTiming: null, rpcMonitorOpen: false};
+let tableHintSequence = 0;
 const money = new Intl.NumberFormat('id-ID', {style:'currency', currency:'IDR', maximumFractionDigits:0});
 const dates = new Intl.DateTimeFormat('id-ID', {day:'numeric', month:'short', year:'numeric', timeZone:'Asia/Makassar'});
 const number = new Intl.NumberFormat('id-ID');
@@ -8,6 +10,25 @@ const statusNames = {LOCKED:'Dikunci',CANCELLED:'Dibatalkan',DRAFT:'Draf', SUBMI
   REVISION_REQUIRED:'Perlu revisi', APPROVED:'Disetujui', PARTIALLY_APPROVED:'Disetujui sebagian', REJECTED:'Ditolak',
   INCOMPLETE:'Belum lengkap', VERIFIED:'Terverifikasi', PENDING:'Menunggu keputusan', FINAL:'Final', ACTIVE:'Aktif',
   READY_FOR_BATCH:'Siap nominatif', INCLUDED_IN_BATCH:'Dalam nominatif', ISSUED:'Terbit', VOID:'Batal'};
+const rpcActionTitles = Object.freeze({
+  'auth.login':'Memeriksa akses masuk', 'auth.me':'Memeriksa sesi pengguna', 'auth.logout':'Mengakhiri sesi', 'sso.switch':'Beralih aplikasi',
+  'ui.context':'Menyiapkan profil dan akses', 'ui.bootstrap':'Memuat ringkasan dashboard', 'dashboard.get':'Memuat data dashboard',
+  'master.employeeOptions':'Memuat pilihan pegawai', 'master.list':'Memuat daftar master', 'master.validate':'Memvalidasi data master',
+  'master.activate':'Mengaktifkan master', 'master.import':'Mengimpor master', 'submission.saveDraft':'Menyimpan draf pengajuan',
+  'submission.submit':'Mengirim pengajuan lembur', 'submission.list':'Memuat daftar pengajuan', 'submission.get':'Memuat rincian pengajuan',
+  'review.start':'Memulai verifikasi', 'review.save':'Menyimpan hasil verifikasi', 'review.forward':'Meneruskan ke KPA',
+  'review.returnForRevision':'Mengembalikan pengajuan untuk revisi', 'approval.preview':'Memeriksa keputusan dan pagu',
+  'approval.finalize':'Menyimpan keputusan final', 'approval.correct':'Mengoreksi keputusan', 'approval.cancel':'Membatalkan keputusan',
+  'budget.summary':'Memuat ringkasan pagu', 'budget.editContext':'Memuat data revisi pagu', 'budget.update':'Menyimpan revisi pagu',
+  'report.mine':'Memuat laporan pribadi', 'report.save':'Menyimpan draf laporan', 'report.submit':'Mengirim laporan',
+  'report.review':'Meninjau laporan', 'report.queue':'Memuat antrean laporan', 'report.send':'Mengirim laporan dan bukti',
+  'report.archiveList':'Memuat arsip laporan', 'report.archiveFile':'Membuka arsip laporan', 'profile.media':'Memuat foto profil',
+  'document.preview':'Menyiapkan pratinjau dokumen', 'document.generate':'Membuat dokumen', 'document.download':'Mengunduh dokumen',
+  'document.list':'Memuat daftar dokumen', 'attachment.upload':'Mengunggah lampiran', 'attachment.download':'Mengunduh lampiran',
+  'payment.preview':'Memeriksa rekap pembayaran', 'payment.finalizeBatch':'Mengunci rekap pembayaran', 'payment.export':'Mengekspor rekap pembayaran',
+  'payment.list':'Memuat daftar pembayaran', 'payment.markPaid':'Mencatat status pembayaran', 'calendar.list':'Memuat kalender lembur',
+  'audit.list':'Memuat riwayat audit'
+});
 const statusTones = {APPROVED:'success', PARTIALLY_APPROVED:'success', VERIFIED:'success', READY_FOR_BATCH:'success',
   KPA_REVIEW:'warning', ADMIN_REVIEW:'warning', REVISION_REQUIRED:'warning', PENDING:'warning', REJECTED:'danger'};
 const titles = {dashboard:'Dashboard', request:'Pengajuan Baru', history:'Pengajuan', personal:'Lembur Saya',
@@ -30,22 +51,259 @@ const paths = {grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   info:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-10v5m0-8h.01', refresh:'M20 11a8 8 0 0 0-14.5-4L3 10m0-7v4h4m-3 6a8 8 0 0 0 14.5 4L21 14m0 7v-4h-4', logout:'M10 4H4v16h6m3-4 4-4-4-4m-5 4h12'};
 
 function icon(name, size = 18) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] ?? paths.info}"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="${paths[name] ?? paths.info}"/></svg>`;
 }
+/* Animate UI metrics begin */
+(() => {
+  if (typeof window === 'undefined' || !('IntersectionObserver' in window) || !('MutationObserver' in window)) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const format = new Intl.NumberFormat('id-ID');
+  const running = new Map();
+  const seen = new WeakSet();
+  function finish(element) {
+    const job = running.get(element);
+    if (!job) return;
+    cancelAnimationFrame(job.frame);
+    job.label.textContent = format.format(job.value);
+    running.delete(element);
+  }
+  function play(element) {
+    if (reduced.matches || document.hidden || !element.isConnected) return;
+    const original = element.textContent.trim();
+    if (!/^\d[\d.]*$/.test(original)) return;
+    const value = Number(original.replaceAll('.',''));
+    if (!Number.isSafeInteger(value) || value < 2 || value > 99999) return;
+    const accessible = document.createElement('span');
+    accessible.className = 'sr-only';
+    accessible.textContent = original;
+    const label = document.createElement('span');
+    label.setAttribute('aria-hidden','true');
+    label.textContent = '0';
+    element.replaceChildren(accessible,label);
+    const started = performance.now();
+    const job = {frame:0,label,value};
+    running.set(element,job);
+    function tick(now) {
+      if (!element.isConnected || reduced.matches || document.hidden) { finish(element); return; }
+      const t = Math.min(1,(now-started)/750);
+      label.textContent = format.format(Math.round(value * (1-Math.pow(1-t,3))));
+      if (t < 1) job.frame = requestAnimationFrame(tick);
+      else finish(element);
+    }
+    job.frame = requestAnimationFrame(tick);
+  }
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      observer.unobserve(entry.target);
+      play(entry.target);
+    }
+  },{threshold:0.2});
+  function discover(node) {
+    if (node.nodeType !== 1) return;
+    const candidates = node.matches('.metric-amount') ? [node] : node.querySelectorAll('.metric-amount');
+    for (const element of candidates) if (!seen.has(element)) {
+      seen.add(element);
+      observer.observe(element);
+    }
+  }
+  discover(document.body);
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) discover(node);
+    for (const element of running.keys()) if (!element.isConnected) finish(element);
+  }).observe(document.body,{childList:true,subtree:true});
+  const settle = () => { if (reduced.matches || document.hidden) for (const element of running.keys()) finish(element); };
+  reduced.addEventListener('change',settle);
+  document.addEventListener('visibilitychange',settle);
+})();
+/* Animate UI metrics end */
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])); }
 function amount(value) { return Number.isSafeInteger(value) ? money.format(value) : '—'; }
 function dateLabel(value) { const time = Date.parse(value); return Number.isFinite(time) ? dates.format(time) : '—'; }
 function badge(value) { return `<span class="status ${statusTones[value] || 'neutral'}">${esc(statusNames[value] ?? value)}</span>`; }
 function option(value, label, current) { return `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}</option>`; }
-function routeButton(route, label, style = '', id) { return `<button type="button" class="button ${style}" data-route="${route}"${id ? ` data-id="${esc(id)}"` : ''}>${label}</button>`; }
-function field(label, body) { return `<label class="field"><span>${label}</span>${body}</label>`; }
+function routeButton(route, label, style = '', id, accessibleLabel = '') { return `<button type="button" class="button ${style}" data-route="${route}"${id ? ` data-id="${esc(id)}"` : ''}${accessibleLabel ? ` aria-label="${esc(accessibleLabel)}"` : ''}>${label}</button>`; }
+function field(label, body) {
+  const required = /<(?:input|select|textarea)\b[^>]*\srequired(?=[\s>])/i.test(body) && !label.includes('draft-required');
+  return `<label class="field"><span>${label}${required ? '<span class="draft-required" aria-hidden="true">*</span>' : ''}</span>${body}</label>`;
+}
 function input(name, value = '', attributes = '') { return `<input name="${name}" value="${esc(value)}" ${attributes}>`; }
 function section(title, body, actions = '') { return `<section class="panel"><header class="panel-head"><h2>${title}</h2>${actions}</header><div class="panel-body">${body}</div></section>`; }
 function heading(title, subtitle = '', actions = '') { return `<header class="page-head overview-head"><div><h1 tabindex="-1">${title}</h1>${subtitle ? `<p>${subtitle}</p>` : ''}</div>${actions ? `<div class="header-actions">${actions}</div>` : ''}</header>`; }
-function blank(title, description = '') { return `<div class="empty">${icon('inbox',29)}<h2>${title}</h2>${description ? `<p class="muted">${description}</p>` : ''}</div>`; }
+function blank(title, description = '', action = '') { return `<div class="empty">${icon('inbox',29)}<h2>${title}</h2>${description ? `<p class="muted">${description}</p>` : ''}${action ? `<div class="controls">${action}</div>` : ''}</div>`; }
 function unavailable(message) { return `<aside class="callout warning" role="note">${icon('info')} ${message}</aside>`; }
-function table(headers, rows, label, emptyText = 'Belum ada data') { return rows.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="${esc(label)}"><table>
-  <thead><tr>${headers.map(value => `<th scope="col">${esc(value)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : blank(esc(emptyText)); }
+function tablePlainText(value) {
+  return String(value ?? '').replace(/<[^>]*>/g,' ').replace(/&nbsp;/gi,' ').replace(/&amp;/gi,'&')
+    .replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/&#39;|&#x27;/gi,"'")
+    .replace(/\s+/g,' ').trim();
+}
+function tableColumnWidths(headers, rows) {
+  const weights = headers.map((header,index) => {
+    const title = tablePlainText(header);
+    if (/^(aksi|dokumen|berkas|pilih)$/i.test(title)) return 9;
+    const longest = rows.reduce((max,row) => Math.max(max,tablePlainText(row[index]).length),title.length);
+    return Math.max(10,Math.min(34,longest));
+  });
+  const total = weights.reduce((sum,value) => sum + value,0) || 1;
+  return weights.map(value => value / total * 100);
+}
+function tableStorageWidths(key, count) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(`silembur:table-widths:${key}`) || 'null');
+    if (!Array.isArray(stored) || stored.length !== count || stored.some(value => !Number.isFinite(value) || value <= 0)) return null;
+    const total = stored.reduce((sum,value) => sum + value,0);
+    return stored.map(value => value / total * 100);
+  } catch (_) { return null; }
+}
+function table(headers, rows, label, emptyText = 'Belum ada data', emptyDescription = '', emptyAction = '') {
+  if (!rows.length) return blank(esc(emptyText),emptyDescription,emptyAction);
+  const hintId = `table-scroll-hint-${++tableHintSequence}`;
+  const tableKey = encodeURIComponent(`${label}|${headers.map(tablePlainText).join('|')}`);
+  const widths = tableStorageWidths(tableKey,headers.length) ?? tableColumnWidths(headers,rows);
+  const cols = `<colgroup>${widths.map(width => `<col style="width:${width.toFixed(3)}%">`).join('')}</colgroup>`;
+  const heading = headers.map((value,index) => {
+    const title = esc(value);
+    const sortable = !/^(aksi|dokumen|berkas|pilih)$/i.test(tablePlainText(value));
+    return `<th scope="col" aria-sort="none">
+      ${sortable ? `<button type="button" class="table-sort-button" data-table-sort="${index}" data-sort-direction="none" aria-label="Urutkan berdasarkan ${title}"><span>${title}</span><span class="table-sort-indicator" aria-hidden="true">↕</span></button>` : `<span class="table-heading-label">${title}</span>`}
+      <button type="button" class="table-resize-handle" data-table-resize="${index}" aria-label="Ubah lebar kolom ${title}" title="Seret untuk mengubah lebar kolom"><span class="sr-only">Ubah lebar kolom ${title}</span></button>
+    </th>`;
+  }).join('');
+  return `<div class="table-wrap" tabindex="0" role="region" aria-label="${esc(label)}" aria-describedby="${hintId}">
+    <p class="muted" id="${hintId}">Urutkan dengan memilih judul kolom. Seret tepi judul untuk mengubah lebar kolom; geser tabel ke samping bila diperlukan.</p>
+    <table data-enhanced-table data-table-key="${esc(tableKey)}">${cols}<thead><tr>${heading}</tr></thead>
+    <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function tableDateValue(text) {
+  const iso = text.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  if (iso) return Date.UTC(Number(iso[1]),Number(iso[2])-1,Number(iso[3]));
+  const dmy = text.match(/\b(\d{1,2})[\s-]+([a-zÀ-ÿ]+)[\s-]+(\d{4})\b/i);
+  if (!dmy) return null;
+  const monthName = dmy[2].toLowerCase().slice(0,3);
+  const months = {jan:0,feb:1,mar:2,apr:3,mei:4,jun:5,jul:6,agu:7,sep:8,okt:9,nov:10,des:11,may:4,aug:7,oct:9,dec:11};
+  return Object.hasOwn(months,monthName) ? Date.UTC(Number(dmy[3]),months[monthName],Number(dmy[1])) : null;
+}
+function tableSortValue(text, header) {
+  const value = String(text ?? '').replace(/\s+/g,' ').trim();
+  if (/(tanggal|periode|waktu|diperbarui|dikirim)/i.test(header)) {
+    const timestamp = tableDateValue(value);
+    if (timestamp !== null) return {type:'number',value:timestamp};
+  }
+  const numeric = value.replace(/\b(rp|jam|hari|orang|pegawai|%|versi)\b/gi,'').replace(/\s/g,'');
+  if (/^-?[\d.,]+$/.test(numeric)) {
+    const normalized = numeric.includes(',') ? numeric.replace(/\./g,'').replace(',','.') : numeric.replace(/\./g,'');
+    const numberValue = Number(normalized);
+    if (Number.isFinite(numberValue)) return {type:'number',value:numberValue};
+  }
+  return {type:'text',value};
+}
+function tableAnnounce(message) {
+  const live = document.querySelector('#live');
+  if (live) live.textContent = message;
+}
+function tableSort(button) {
+  const tableNode = button.closest('table[data-enhanced-table]');
+  const head = button.closest('th');
+  const body = tableNode?.tBodies[0];
+  if (!tableNode || !head || !body) return;
+  const index = Number(button.dataset.tableSort);
+  const direction = button.dataset.sortDirection === 'ascending' ? 'descending' : 'ascending';
+  const header = tablePlainText(head.querySelector('.table-sort-button span')?.textContent || head.textContent);
+  const collator = new Intl.Collator('id-ID',{numeric:true,sensitivity:'base'});
+  const rows = Array.from(body.rows);
+  rows.sort((left,right) => {
+    const a = tableSortValue(left.cells[index]?.textContent,header);
+    const b = tableSortValue(right.cells[index]?.textContent,header);
+    const result = a.type === 'number' && b.type === 'number' ? a.value - b.value : collator.compare(String(a.value),String(b.value));
+    return direction === 'ascending' ? result : -result;
+  });
+  rows.forEach(row => body.append(row));
+  tableNode.querySelectorAll('[data-table-sort]').forEach(control => {
+    const active = control === button;
+    control.dataset.sortDirection = active ? direction : 'none';
+    control.closest('th')?.setAttribute('aria-sort',active ? direction : 'none');
+    const indicator = control.querySelector('.table-sort-indicator');
+    if (indicator) indicator.textContent = active ? direction === 'ascending' ? '↑' : '↓' : '↕';
+    const title = tablePlainText(control.querySelector('span')?.textContent);
+    control.setAttribute('aria-label',active ? `Urutkan ${direction === 'ascending' ? 'menurun' : 'menaik'} berdasarkan ${title}` : `Urutkan berdasarkan ${title}`);
+  });
+  const region = tableNode.closest('[aria-label]');
+  tableAnnounce(`${region?.getAttribute('aria-label') || 'Tabel'} diurutkan ${direction === 'ascending' ? 'menaik' : 'menurun'} berdasarkan ${header}.`);
+}
+function tableColumnElements(tableNode) { return Array.from(tableNode.querySelectorAll('colgroup col')); }
+function tableApplyWidths(tableNode, widths) {
+  tableColumnElements(tableNode).forEach((col,index) => { col.style.width = `${widths[index].toFixed(3)}%`; });
+}
+function tableCurrentWidths(tableNode) {
+  const cols = tableColumnElements(tableNode);
+  const total = tableNode.getBoundingClientRect().width || 1;
+  return cols.map(col => col.getBoundingClientRect().width / total * 100);
+}
+function tableResize(tableNode, index, deltaPx, baseWidths = tableCurrentWidths(tableNode)) {
+  const cols = tableColumnElements(tableNode);
+  if (cols.length < 2 || index < 0 || index >= cols.length) return null;
+  const adjacent = index === cols.length - 1 ? index - 1 : index + 1;
+  const tableWidth = tableNode.getBoundingClientRect().width || 1;
+  const minWidth = Math.min(64,tableWidth / cols.length * .7) / tableWidth * 100;
+  const delta = deltaPx / tableWidth * 100;
+  const applied = Math.max(minWidth - baseWidths[index],Math.min(baseWidths[adjacent] - minWidth,delta));
+  const next = baseWidths.slice();
+  next[index] += applied;
+  next[adjacent] -= applied;
+  tableApplyWidths(tableNode,next);
+  return next;
+}
+function tableSaveWidths(tableNode, widths = tableCurrentWidths(tableNode)) {
+  try { localStorage.setItem(`silembur:table-widths:${tableNode.dataset.tableKey}`,JSON.stringify(widths)); } catch (_) {}
+}
+function tableResizeEvent(event) {
+  const handle = event.target.closest?.('[data-table-resize]');
+  if (!handle || event.button !== 0) return;
+  const tableNode = handle.closest('table[data-enhanced-table]');
+  if (!tableNode) return;
+  const index = Number(handle.dataset.tableResize);
+  const startX = event.clientX;
+  const baseWidths = tableCurrentWidths(tableNode);
+  let moved = false;
+  event.preventDefault();
+  try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+  const move = pointerEvent => {
+    if (pointerEvent.pointerId !== event.pointerId) return;
+    moved = moved || Math.abs(pointerEvent.clientX - startX) > 1;
+    tableResize(tableNode,index,pointerEvent.clientX - startX,baseWidths);
+  };
+  const finish = pointerEvent => {
+    if (pointerEvent.pointerId !== event.pointerId) return;
+    handle.removeEventListener('pointermove',move);
+    handle.removeEventListener('pointerup',finish);
+    handle.removeEventListener('pointercancel',finish);
+    if (moved) {
+      tableSaveWidths(tableNode);
+      const label = tablePlainText(handle.getAttribute('aria-label')).replace(/^Ubah lebar kolom\s*/i,'');
+      tableAnnounce(`Lebar kolom ${label} diperbarui.`);
+    }
+  };
+  handle.addEventListener('pointermove',move);
+  handle.addEventListener('pointerup',finish);
+  handle.addEventListener('pointercancel',finish);
+}
+function tableResizeKeyboard(event) {
+  const handle = event.target.closest?.('[data-table-resize]');
+  if (!handle || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+  const tableNode = handle.closest('table[data-enhanced-table]');
+  if (!tableNode) return;
+  event.preventDefault();
+  const delta = (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 32 : 12);
+  tableResize(tableNode,Number(handle.dataset.tableResize),delta);
+  tableSaveWidths(tableNode);
+  const label = tablePlainText(handle.getAttribute('aria-label')).replace(/^Ubah lebar kolom\s*/i,'');
+  tableAnnounce(`Lebar kolom ${label} diperbarui.`);
+}
+document.addEventListener('click',event => {
+  const button = event.target.closest?.('[data-table-sort]');
+  if (button) tableSort(button);
+});
+document.addEventListener('pointerdown',tableResizeEvent);
+document.addEventListener('keydown',tableResizeKeyboard);
 function formValues(form) { return Object.fromEntries(new FormData(form)); }
 function filters(route, defaults) { if (!ui.filters.has(route)) ui.filters.set(route, {...defaults}); return ui.filters.get(route); }
 function teamName(id) {
@@ -68,6 +326,68 @@ function errorHtml(error) {
   return `<div class="callout error-callout" role="alert"><strong>${esc(error.message || 'Permintaan gagal diproses.')}</strong>${details.length ?
     `<ul>${details.map(value => `<li>${esc(value)}</li>`).join('')}</ul>` : ''}${error.code === 'VERSION_CONFLICT' ? '<p>Muat ulang data sebelum menyimpan kembali.</p>' : ''}</div>`;
 }
+function formatMilliseconds(value) {
+  if (!Number.isFinite(value)) return '—';
+  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2})} dtk`;
+}
+function renderRpcMonitor() {
+  const monitor = document.querySelector('#rpc-monitor');
+  if (!monitor) return;
+  monitor.hidden = ui.rpcTotal === 0;
+  const toggle = monitor.querySelector('#rpc-monitor-toggle');
+  const panel = monitor.querySelector('#rpc-monitor-panel');
+  const latest = ui.rpcRecords[0];
+  toggle?.setAttribute('aria-expanded',String(ui.rpcMonitorOpen));
+  if (panel) panel.hidden = !ui.rpcMonitorOpen;
+  const summary = monitor.querySelector('.rpc-monitor-summary');
+  if (summary) summary.textContent = ui.rpcActive
+    ? `${ui.rpcActive} permintaan backend berjalan`
+    : latest ? latest.cacheHit ? 'Permintaan terakhir · cache browser'
+      : `Apps Script terakhir · ${latest.serverMs == null ? 'waktu server —' : formatMilliseconds(latest.serverMs)}`
+      : 'Pantau backend';
+  const light = monitor.querySelector('.rpc-monitor-light');
+  if (light) light.dataset.state = ui.rpcActive ? 'running' : latest?.status === 'error' ? 'error' : 'ready';
+  const total = monitor.querySelector('[data-rpc-total]');
+  if (total) total.textContent = String(ui.rpcTotal);
+  const page = monitor.querySelector('[data-rpc-page]');
+  if (page) page.textContent = ui.pageLoadTiming
+    ? `Halaman ${titles[ui.pageLoadTiming.route] || ui.pageLoadTiming.route} · ${ui.pageLoadTiming.status === 'error' ? 'gagal' : 'siap'} · ${formatMilliseconds(ui.pageLoadTiming.browserMs)} sampai dirender.`
+    : 'Waktu pemuatan halaman akan tampil di sini.';
+  const list = monitor.querySelector('[data-rpc-list]');
+  if (!list) return;
+  list.innerHTML = ui.rpcRecords.length ? ui.rpcRecords.map(record => {
+    const state = record.status === 'running' ? 'Sedang berjalan' : record.status === 'done'
+      ? 'Selesai' : `Respons gagal${record.errorCode ? ` · ${record.errorCode}` : ''}`;
+    const serverTime = record.cacheHit ? 'Cache browser · Apps Script tidak dipanggil'
+      : record.serverMs == null ? 'Waktu server Apps Script tidak tersedia'
+        : `Server Apps Script · ${formatMilliseconds(record.serverMs)}`;
+    const browserTime = record.browserMs == null ? 'Menunggu respons…'
+      : `Total browser · ${formatMilliseconds(record.browserMs)}`;
+    return `<li class="rpc-monitor-item" data-state="${record.status}"><div class="rpc-monitor-item-head"><strong>${esc(rpcActionTitles[record.action] || 'Menjalankan aksi backend')}</strong><time>${esc(record.time)}</time></div>
+      <code class="rpc-monitor-action">${esc(record.action)}</code>
+      <p><span>${esc(serverTime)}</span><span>${esc(browserTime)}</span></p><small>${esc(state)} · ID ${esc(record.requestId.slice(0,8))}</small></li>`;
+  }).join('') : '<li class="rpc-monitor-empty">Belum ada aktivitas yang tercatat.</li>';
+}
+function rpcMonitorEvent(event) {
+  const toggle = event.target.closest?.('#rpc-monitor-toggle');
+  if (toggle) {
+    ui.rpcMonitorOpen = !ui.rpcMonitorOpen;
+    renderRpcMonitor();
+    return;
+  }
+  if (event.target.closest?.('[data-rpc-close]')) {
+    ui.rpcMonitorOpen = false;
+    renderRpcMonitor();
+    document.querySelector('#rpc-monitor-toggle')?.focus({preventScroll:true});
+    return;
+  }
+  if (event.target.closest?.('[data-rpc-clear]')) {
+    ui.rpcRecords = ui.rpcRecords.filter(record => record.status === 'running');
+    ui.rpcTotal = ui.rpcRecords.length;
+    renderRpcMonitor();
+  }
+}
+document.addEventListener('click',rpcMonitorEvent);
 const transport = pagesTransport;
 function rpcId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -75,6 +395,14 @@ function rpcId() {
 }
 async function rpcCall(action, payload = {}, version) {
   const request = {action, payload, requestId: rpcId()};
+  const started = performance.now();
+  const record = {action, requestId:request.requestId, time:`${new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Makassar'})}.${String(new Date().getMilliseconds()).padStart(3,'0')}`,
+    status:'running', serverMs:null, browserMs:null, errorCode:'', cacheHit:false};
+  ui.rpcRecords.unshift(record);
+  ui.rpcRecords.length = Math.min(ui.rpcRecords.length,20);
+  ui.rpcTotal++;
+  ui.rpcActive++;
+  renderRpcMonitor();
   if (ui.token) request.token = ui.token;
   let write;
   if (version !== undefined || action === 'attachment.upload') {
@@ -90,7 +418,22 @@ async function rpcCall(action, payload = {}, version) {
   } catch (error) {
     if (write && !['TRANSPORT','INTERNAL_ERROR','BUSY_RETRY','DOCUMENT_PENDING','QUOTA_LIMIT'].includes(error.code)) ui.pendingWrites.delete(write);
     if (ui.identity && error.code === 'AUTH_REQUIRED') { clearSession(); loginScreen('Sesi berakhir. Silakan masuk kembali.'); }
+    record.status = 'error';
+    record.errorCode = error.code || 'TRANSPORT';
     throw error;
+  } finally {
+    if (ui.rpcBackendTimings.has(request.requestId)) {
+      const timing = ui.rpcBackendTimings.get(request.requestId);
+      if (timing && typeof timing === 'object') {
+        record.serverMs = timing.serverMs ?? null;
+        record.cacheHit = timing.cacheHit === true;
+      } else if (Number.isFinite(timing)) record.serverMs = timing;
+    }
+    ui.rpcBackendTimings.delete(request.requestId);
+    record.browserMs = Math.max(0,performance.now() - started);
+    if (record.status === 'running') record.status = 'done';
+    ui.rpcActive = Math.max(0,ui.rpcActive - 1);
+    renderRpcMonitor();
   }
 }
 function clearSession() {
@@ -151,9 +494,55 @@ function loginScreen(message = '', loginUrl = ui.portalLoginUrl || '') {
 }
 function roleTitle() { return ui.identity.role === 'PEGAWAI' ? 'Pegawai' : ui.identity.role === 'ADMIN' ? 'Admin' : 'KPA'; }
 function navRows(routes, active) {
-  return routes.map(id => `<button class="nav-link" type="button" data-route="${id}"${id === active ? ' aria-current="page"' : ''}>${icon(navIcons[id])}<span>${titles[id]}</span></button>`).join('');
+  const allowed = new Set(routes);
+  const role = ui.identity.role;
+  const current = active === 'request' || active === 'personal' ? 'history' :
+    active === 'reportArchive' && (role === 'PEGAWAI' || allowed.has('report')) ? 'report' : active;
+  const link = (id,label = titles[id]) => `<button class="nav-link" type="button" data-route="${id}"${id === current ? ' aria-current="page"' : ''}>${icon(navIcons[id])}<span>${label}</span></button>`;
+  const disclosure = (label, symbol, items) => {
+    const visible = items.filter(([id]) => allowed.has(id));
+    if (!visible.length) return '';
+    const isCurrent = visible.some(([id]) => id === current || id === 'history' && current === 'personal' || id === 'report' && current === 'reportArchive');
+    return `<details class="nav-disclosure"${isCurrent ? ' open' : ''}><summary class="nav-link nav-disclosure-summary">${icon(symbol)}<span>${label}</span></summary>
+      <div class="nav-subitems">${visible.map(([id,label]) => link(id,label)).join('')}</div></details>`;
+  };
+  if (allowed.has('dashboard')) {
+    const items = [link('dashboard')];
+    if (role === 'PEGAWAI') {
+      if (allowed.has('history')) items.push(link('history','Pengajuan & jadwal'));
+      if (allowed.has('calendar')) items.push(link('calendar'));
+      if (allowed.has('report')) items.push(link('report','Laporan hasil'));
+      if (allowed.has('spkl')) items.push(link('spkl'));
+      return items.join('');
+    }
+    if (role === 'ADMIN') {
+      if (allowed.has('verification')) items.push(link('verification','Verifikasi pengajuan'));
+      items.push(disclosure('Pengajuan & laporan','layers',[['records'],['reportQueue'],['reportArchive','Laporan terkirim']]));
+      items.push(disclosure('Dokumen & anggaran','wallet',[['spkl'],['attendance'],['budget'],['payment']]));
+      items.push(disclosure('Pengaturan','users',[['master'],['accounts'],['audit']]));
+      return items.join('');
+    }
+    if (role === 'KPA') {
+      if (allowed.has('approval')) items.push(link('approval','Persetujuan final'));
+      if (allowed.has('records')) items.push(link('records','Pengajuan'));
+      if (allowed.has('decisions')) items.push(link('decisions','Riwayat keputusan'));
+      items.push(disclosure('Anggaran & dokumen','wallet',[['budget'],['spkl'],['payment'],['audit']]));
+      return items.join('');
+    }
+    return routes.map(id => link(id)).join('');
+  }
+  if (role === 'PEGAWAI') {
+    const items = [];
+    if (allowed.has('history')) items.push(link('history','Pengajuan & jadwal'));
+    if (allowed.has('calendar')) items.push(link('calendar'));
+    if (allowed.has('report')) items.push(link('report','Laporan hasil'));
+    if (allowed.has('profile')) items.push(link('profile'));
+    return items.join('');
+  }
+  return disclosure('Fitur pribadi','users',[['history','Pengajuan & jadwal'],['calendar'],['report','Laporan hasil'],['profile']]);
 }
 function shell(route) {
+  document.body.classList.remove('nav-open');
   const role = ui.identity.role;
   const initials = (ui.identity.name ?? role).split(' ').slice(0,2).map(part => part[0]).join('');
   const appLabels = { SPB: 'SIPERBA', PDJ: 'PERJADIN' };
@@ -177,7 +566,7 @@ function shell(route) {
     <button type="button" class="profile button quiet" data-route="profile" aria-label="Buka profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
     <span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${roleTitle()}</small></span></button></div></header>
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
-  app.querySelector('.sidebar').inert = mobile.matches;
+  app.querySelector('.sidebar').inert = true;
   app.querySelector('.skip').addEventListener('click', event => { event.preventDefault(); app.querySelector('main').focus(); });
   app.querySelector('.menu-trigger').addEventListener('click', () => drawer(true));
   app.querySelector('.close-nav').addEventListener('click', () => drawer(false));
@@ -189,7 +578,7 @@ function shell(route) {
     button.innerHTML = `${icon('refresh')}<span>Memuat…</span>`;
     try {
       if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache(ui.route,ui.params);
-      await go(ui.route,ui.params,{keepScroll:true});
+      await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
     } finally {
       button.disabled = false;
       button.innerHTML = label;
@@ -226,6 +615,7 @@ function shell(route) {
     catch (error) { showNotice(error.message); }
     finally { logout.disabled = false; }
   });
+  upgradeVisualShell(route);
 }
 const mobile = matchMedia('(max-width: 800px)');
 function drawer(open) {
@@ -233,7 +623,7 @@ function drawer(open) {
   if (!sidebar) return;
   const trigger = app.querySelector('.menu-trigger');
   sidebar.classList.toggle('is-open', open);
-  sidebar.inert = mobile.matches && !open;
+  sidebar.inert = !open;
   document.body.classList.toggle('nav-open', open);
   app.querySelector('.workspace').inert = open;
   app.querySelector('.drawer-scrim').hidden = !open;
@@ -257,6 +647,8 @@ app.addEventListener('click', event => {
 async function go(route, params = {}, options = {}) {
   if (!ui.identity) return;
   if (!['dashboard', ...personalRoutes, ...roleRoutes[ui.identity.role]].includes(route)) route = 'dashboard';
+  const pageStarted = performance.now();
+  let pageLoadFailed = false;
   const epoch = ++ui.sequence;
   const rebuild = route !== ui.route || !app.querySelector('#page');
   ui.route = route; ui.params = params;
@@ -264,41 +656,354 @@ async function go(route, params = {}, options = {}) {
   else if (document.body.classList.contains('nav-open')) drawer(false);
   const root = app.querySelector('#page');
   root.setAttribute('aria-busy','true');
-  root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
+  const preserveContent = options.preserveContent === true && root.querySelector('.screen-footer');
+  root.querySelector('[data-route-progress]')?.remove();
+  if (preserveContent) {
+    root.insertAdjacentHTML('afterbegin','<p class="muted" role="status" data-route-progress><span class="flow-spinner" aria-hidden="true"></span> Memperbarui data…</p>');
+  } else {
+    root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
+  }
+  ui.pageLoadTiming = {route,status:'loading',browserMs:0};
+  renderRpcMonitor();
   if (!options.keepScroll) scrollTo(0,0);
   try {
     const page = await pages[route](params);
     if (epoch !== ui.sequence) return;
     root.innerHTML = `${page.html}<footer class="screen-footer"><span>BPS Kabupaten Lembata</span><span>Waktu Indonesia Tengah</span></footer>`;
     page.bind?.(root);
+    enhanceVisualPanels(root);
     document.querySelector('#live').textContent = `${titles[route]} dimuat`;
   } catch (error) {
     if (epoch !== ui.sequence) return;
-    root.innerHTML = `${heading(titles[route])}${errorHtml(error)}<p class="retry-row"><button type="button" class="button" data-retry>Coba lagi</button></p>`;
+    pageLoadFailed = true;
+    if (preserveContent) {
+      root.querySelector('[data-route-progress]')?.remove();
+      root.insertAdjacentHTML('afterbegin',`${errorHtml(error)}<p class="muted">Tampilan sebelumnya masih tersedia.</p><p class="retry-row"><button type="button" class="button" data-retry>Coba lagi</button></p>`);
+    } else {
+      root.innerHTML = `${heading(titles[route])}${errorHtml(error)}<p class="retry-row"><button type="button" class="button" data-retry>Coba lagi</button></p>`;
+    }
     root.querySelector('[data-retry]').addEventListener('click', () => go(route, params));
   } finally {
-    if (epoch === ui.sequence) { root.removeAttribute('aria-busy'); if (!options.keepScroll) root.querySelector('h1')?.focus({preventScroll:true}); }
+    if (epoch === ui.sequence) {
+      root.removeAttribute('aria-busy');
+      if (options.focusSelector) root.querySelector(options.focusSelector)?.focus({preventScroll:true});
+      else if (!options.keepScroll) root.querySelector('h1')?.focus({preventScroll:true});
+      if (!document.hidden && typeof requestAnimationFrame === 'function') {
+        await new Promise(resolve => {
+          let settled = false;
+          const finish = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
+          const fallback = setTimeout(finish,250);
+          requestAnimationFrame(() => requestAnimationFrame(finish));
+        });
+      }
+      if (epoch === ui.sequence) {
+        ui.pageLoadTiming = {route,status:pageLoadFailed ? 'error' : 'done',browserMs:Math.max(0,performance.now() - pageStarted)};
+        renderRpcMonitor();
+      }
+    }
   }
 }
 
-function bindFilter(root, route, params = {}) {
-  root.querySelector('[data-filter]')?.addEventListener('submit', event => {
-    event.preventDefault();
-    Object.assign(ui.filters.get(route), formValues(event.currentTarget), {page:1});
-    go(route, params, {keepScroll:true});
+function upgradeVisualShell(route) {
+  const header = app.querySelector('.topbar');
+  const menu = header.querySelector('.menu-trigger');
+  const brandButton = document.createElement('button');
+  brandButton.className = 'visual-brand';
+  brandButton.type = 'button';
+  brandButton.dataset.route = 'dashboard';
+  brandButton.innerHTML = brand();
+  brandButton.setAttribute('aria-label', 'Dashboard SILEMBUR');
+  const group = document.createElement('div');
+  group.className = 'visual-header-brand';
+  group.append(menu, brandButton);
+  header.prepend(group);
+  header.querySelector('.breadcrumb').hidden = true;
+
+  const allowed = new Set(['dashboard', ...personalRoutes, ...roleRoutes[ui.identity.role]]);
+  const revised = typeof mainRoutes !== 'undefined';
+  const official = ui.identity.role !== 'PEGAWAI';
+  const choices = [
+    ['dashboard','Dasbor'],
+    [official && revised ? 'records' : 'history','Pengajuan'],
+    ...(official && !revised ? [[ui.identity.role === 'ADMIN' ? 'verification' : 'approval','Persetujuan']] : []),
+    [official && revised ? 'reportArchive' : 'report','Laporan'],
+    ['spkl','SPKL']
+  ].filter(([id]) => allowed.has(id));
+  const active = typeof navigationActiveRoute === 'function' ? navigationActiveRoute(route) : route;
+  const current = active === 'request' || active === 'personal' ? 'history' : active === 'reportArchive' && !official ? 'report' : active;
+  const nav = document.createElement('nav');
+  nav.className = 'visual-header-nav';
+  nav.setAttribute('aria-label','Menu SILEMBUR');
+  nav.innerHTML = choices.map(([id,label]) => `<button type="button" class="visual-nav-link" data-route="${id}"${id === current ? ' aria-current="page"' : ''}>${icon(navIcons[id],15)}<span>${label}</span></button>`).join('');
+  header.insertBefore(nav,header.querySelector('.top-tools'));
+  header.classList.add('visual-header');
+  updateVisualHeader();
+}
+
+function updateVisualHeader() {
+  const header = app.querySelector('.visual-header');
+  if (header) header.classList.toggle('condensed',window.scrollY > 42);
+}
+if (typeof window !== 'undefined') window.addEventListener?.('scroll',updateVisualHeader,{passive:true});
+
+function visualMetric(label,value,symbol,tone,note = '') {
+  return `<article class="visual-kpi ${tone}"><span class="visual-kpi-icon">${icon(symbol,21)}</span><div><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ''}</div><strong>${esc(value)}</strong></article>`;
+}
+
+let visualMonthlyChoice = 'pegawai';
+function visualMonthlyChart(months,year,unit) {
+  if (!Array.isArray(months) || months.length !== 12) return '<p class="visual-empty">Data bulanan tersedia setelah pembaruan backend.</p>';
+  const labels = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const peak = Math.max(1,...months);
+  return `<div class="visual-chart-meta">${esc(unit === 'pegawai' ? 'Pegawai unik' : 'Kegiatan unik')} disetujui · ${esc(year)}</div><div class="visual-month-chart" data-unit="${esc(unit)}" role="group" aria-label="Jumlah ${esc(unit)} lembur per bulan tahun ${esc(year)}">${months.map((count,index) => `<div class="visual-month" tabindex="0" aria-label="${labels[index]}: ${number.format(count)} ${esc(unit)}" title="${labels[index]}: ${number.format(count)} ${esc(unit)}"><div class="visual-month-track"><span style="height:${Math.max(0,count / peak * 100)}%"></span></div><small>${labels[index]}</small><span class="visual-chart-value">${number.format(count)} ${esc(unit)}</span></div>`).join('')}</div>`;
+}
+
+function visualMonthlySwitcher(data,year) {
+  const unit = visualMonthlyChoice;
+  const values = unit === 'pegawai' ? data.monthlyEmployeeCounts : data.monthlyActivityCounts;
+  return `<div data-visual-monthly><div class="visual-monthly-toggle" role="group" aria-label="Jenis grafik lembur bulanan">${[['pegawai','Pegawai'],['kegiatan','Kegiatan']].map(([key,label])=>`<button type="button" class="button small" data-visual-monthly-choice="${key}" aria-pressed="${unit === key}" aria-label="${label} lembur per bulan">${label}</button>`).join('')}</div><div data-visual-monthly-chart>${visualMonthlyChart(values,year,unit)}</div></div>`;
+}
+
+function bindVisualMonthly(root,data,year) {
+  root.addEventListener('click',event => {
+    const button = event.target.closest('[data-visual-monthly-choice]');
+    if (!button || button.dataset.visualMonthlyChoice === visualMonthlyChoice) return;
+    visualMonthlyChoice = button.dataset.visualMonthlyChoice;
+    const values = visualMonthlyChoice === 'pegawai' ? data.monthlyEmployeeCounts : data.monthlyActivityCounts;
+    const panel = button.closest('[data-visual-monthly]');
+    for (const choice of panel.querySelectorAll('[data-visual-monthly-choice]')) choice.setAttribute('aria-pressed',String(choice === button));
+    panel.querySelector('[data-visual-monthly-chart]').innerHTML = visualMonthlyChart(values,year,visualMonthlyChoice);
   });
 }
-function filterForm(body, action = '') { return `<form class="controls ui-filter" data-filter>${body}<button class="button" type="submit">Terapkan</button>${action ? `<div class="portal-filter-action">${action}</div>` : ''}</form>`; }
+
+function visualTeamChart(teams) {
+  if (!Array.isArray(teams)) return '<p class="visual-empty">Data per tim tersedia setelah pembaruan backend.</p>';
+  if (!teams.length) return '<p class="visual-empty">Belum ada jam disetujui pada bulan ini.</p>';
+  const peak = Math.max(1,...teams.map(row => row.minutes));
+  return `<div class="visual-team-chart">${teams.map(row => `<div title="${esc(row.name)}: ${number.format(row.minutes/60)} jam"><span>${esc(row.name)}</span><div class="visual-team-track" aria-hidden="true"><i style="width:${row.minutes / peak * 100}%"></i></div><strong>${number.format(row.minutes/60)} jam</strong></div>`).join('')}</div>`;
+}
+
+function visualStatusChart(stats) {
+  if (!stats) return '<p class="visual-empty">Status lengkap tersedia setelah pembaruan backend.</p>';
+  const rows = [['Menunggu',stats.pending,'#d2a04e','pending'],['Disetujui',stats.approved,'#31815c','approved'],['Ditolak',stats.rejected,'#ad4653','rejected'],['Lainnya',stats.other,'#829bad','other']];
+  let cursor = 0;
+  const stops = rows.map(([,count,color]) => {
+    const start = cursor;
+    cursor += stats.total ? count / stats.total * 100 : 0;
+    return `${color} ${start}% ${cursor}%`;
+  });
+  return `<div class="visual-status-chart"><div class="visual-donut" style="--segments:${stats.total ? `conic-gradient(${stops.join(',')})` : '#e0e8f0'}" role="img" aria-label="${stats.total} pengajuan"><div><strong data-visual-donut-count>${number.format(stats.total)}</strong><small data-visual-donut-label>Pengajuan</small></div></div><div class="visual-status-legend">${rows.map(([label,count,color,key]) => `<button type="button" data-visual-status="${key}" data-count-value="${count}" data-label="${label}" aria-pressed="false"><i style="background:${color}"></i><span>${label}</span><strong>${number.format(count)}</strong></button>`).join('')}</div></div>`;
+}
+
+function visualReportProgress(data) {
+  if (!data.reportCounts) return `<p class="visual-empty">${number.format(data.reportsDue)} rincian memerlukan laporan.</p>`;
+  const {submitted,remaining} = data.reportCounts;
+  const total = submitted + remaining;
+  return `<div class="visual-report-progress">${[['Terkirim',submitted,'complete'],['Belum terkirim',remaining,'incomplete']].map(([label,count,tone]) => `<div><span>${label}</span><div class="visual-report-track"><i class="${tone}" style="width:${total ? 100*count/total : 0}%"></i></div><strong>${number.format(count)}</strong></div>`).join('')}</div>`;
+}
+
+function visualRequestGroup(status) {
+  if (['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED'].includes(status)) return 'pending';
+  if (['APPROVED','PARTIALLY_APPROVED'].includes(status)) return 'approved';
+  return status === 'REJECTED' ? 'rejected' : 'other';
+}
+
+function visualRegister(items,route) {
+  const filters = [['all','Semua'],['pending','Menunggu'],['approved','Disetujui'],['rejected','Ditolak'],['other','Lainnya']];
+  const detail = row => `<button type="button" class="button small" data-visual-detail data-id="${esc(row.submissionId)}" aria-label="Detail ${esc(row.judul)}">Detail</button>`;
+  return `<div data-visual-register><div class="visual-register-toolbar"><div class="visual-register-filters" role="group" aria-label="Status pengajuan">${filters.map(([key,label]) => `<button type="button" class="button small" data-visual-filter="${key}" aria-pressed="${key === 'all'}">${label}</button>`).join('')}</div><input class="visual-register-search" type="search" aria-label="Cari pengajuan terbaru" placeholder="Cari pengajuan…"></div>${queueTable(items,route,'Belum ada pengajuan','','',detail)}<p data-visual-no-results class="visual-empty" hidden>Tidak ada pengajuan terbaru yang cocok.</p><div class="visual-register-foot" data-visual-count aria-live="polite">${number.format(items.length)} pengajuan terbaru</div></div>`;
+}
+
+async function openVisualDetail(root,route,trigger) {
+  if (root.querySelector('.visual-detail-dialog')) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'visual-detail-dialog';
+  dialog.setAttribute('aria-labelledby','visual-detail-title');
+  dialog.innerHTML = `<header class="visual-detail-head"><h2 id="visual-detail-title">Detail pengajuan</h2><button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header><div class="visual-detail-content" aria-busy="true"><div class="visual-detail-loading" role="status">${icon('clock')} Memuat detail pengajuan…</div></div><footer class="visual-detail-footer"><button type="button" class="button" data-visual-close>Kembali ke dasbor</button></footer>`;
+  root.append(dialog);
+  dialog.addEventListener('click',event => {
+    if (event.target.closest('[data-visual-close]') || event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener('close',() => { dialog.remove(); if (trigger.isConnected) trigger.focus({preventScroll:true}); },{once:true});
+  dialog.showModal();
+  const body = dialog.querySelector('.visual-detail-content');
+  const id = trigger.dataset.id;
+  try {
+    if (typeof durationRows === 'function') {
+      const page = await requestDetailPage(route,id,{modal:true,refresh:async () => {
+        if (dialog.open) dialog.close();
+        if (ui.route === 'dashboard') await go('dashboard',ui.params,{keepScroll:true,preserveContent:true});
+      }});
+      if (!dialog.open || !dialog.isConnected) return;
+      body.innerHTML = page.html;
+      page.bind?.(body);
+    } else {
+      const {record,employees} = await rpcCall('submission.form',{submissionId:id});
+      if (!dialog.open || !dialog.isConnected) return;
+      const names = new Map(employees.map(row => [row.employeeId,row.name]));
+      body.innerHTML = heading(esc(record.judul),esc(teamName(record.teamId)))+section('Status pengajuan',badge(record.status))+detailPanels(record,names);
+    }
+  } catch (error) {
+    if (dialog.open && dialog.isConnected) body.innerHTML = errorHtml(error);
+  } finally { body.removeAttribute('aria-busy'); }
+}
+
+function bindVisualRegister(root,items,route) {
+  const register = root.querySelector('[data-visual-register]');
+  if (!register) return;
+  const byId = new Map(items.map(item => [item.submissionId,item]));
+  const search = register.querySelector('.visual-register-search');
+  const sync = key => {
+    const query = search.value.trim().toLocaleLowerCase('id-ID');
+    let count = 0;
+    for (const row of register.querySelectorAll('tbody tr')) {
+      const item = byId.get(row.querySelector('[data-id]')?.dataset.id);
+      row.hidden = !item || (key !== 'all' && key !== visualRequestGroup(item.status)) || !row.textContent.toLocaleLowerCase('id-ID').includes(query);
+      if (!row.hidden) count++;
+    }
+    register.querySelector('[data-visual-no-results]').hidden = count > 0 || items.length === 0;
+    register.querySelector('[data-visual-count]').textContent = `${number.format(count)} dari ${number.format(items.length)} pengajuan terbaru`;
+    for (const button of register.querySelectorAll('[data-visual-filter]')) button.setAttribute('aria-pressed',String(button.dataset.visualFilter === key));
+    for (const button of root.querySelectorAll('[data-visual-status]')) button.setAttribute('aria-pressed',String(button.dataset.visualStatus === key));
+  };
+  let current = 'all';
+  register.addEventListener('click',event => {
+    const detail = event.target.closest('[data-visual-detail]');
+    if (detail) { openVisualDetail(root,route,detail); return; }
+    const button = event.target.closest('[data-visual-filter]');
+    if (button) { current = button.dataset.visualFilter; sync(current); }
+  });
+  search.addEventListener('input',() => sync(current));
+  for (const button of root.querySelectorAll('[data-visual-status]')) {
+    const donut = button.closest('.visual-status-chart');
+    const count = donut.querySelector('[data-visual-donut-count]');
+    const label = donut.querySelector('[data-visual-donut-label]');
+    const total = count.textContent;
+    const reveal = () => { count.textContent = number.format(Number(button.dataset.countValue)); label.textContent = button.dataset.label; };
+    const reset = () => { count.textContent = total; label.textContent = 'Pengajuan'; };
+    button.addEventListener('pointerenter',reveal); button.addEventListener('pointerleave',reset);
+    button.addEventListener('focus',reveal); button.addEventListener('blur',reset);
+    button.addEventListener('click',() => { current = current === button.dataset.visualStatus ? 'all' : button.dataset.visualStatus; sync(current); });
+  }
+}
+
+function visualQueueCards(queue,route) {
+  if (!queue.length) return '<p class="visual-empty">Tidak ada pengajuan menunggu keputusan.</p>';
+  return queue.slice(0,5).map(row => `<div class="visual-task visual-queue-item"><span class="visual-task-icon">${icon('clock')}</span><div><strong>${esc(row.judul)}</strong><small>${esc(teamName(row.teamId))} · ${dateLabel(row.updatedAt)}</small>${badge(row.status)}</div>${routeButton(route,'Buka','small primary',row.submissionId)}</div>`).join('');
+}
+
+function visualDashboard(data,position,f) {
+  const personal = ui.identity.role === 'PEGAWAI';
+  const revised = typeof mainRoutes !== 'undefined';
+  const route = personal ? 'history' : revised ? 'records' : ui.identity.role === 'ADMIN' ? 'verification' : 'approval';
+  const stats = data.requestStats;
+  const metric = value => value == null ? '—' : number.format(value);
+  const toolbar = `<form class="controls compact-period" data-filter>${monthField(f.period)}<button class="button" type="submit">Terapkan</button>${personal ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : routeButton(route,'Buka pengajuan','primary')}</form>`;
+  const head = heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL · '+monthContext(f.period),toolbar);
+  const kpis = [visualMetric('Pengajuan',metric(stats?.total),'file','total'),visualMetric('Menunggu keputusan',metric(data.pending),'clock','waiting'),visualMetric('Disetujui',metric(stats?.approved),'check','approved'),visualMetric('Belum terkirim',metric(data.reportCounts?.remaining ?? data.reportsDue),'file','report','rincian laporan'),visualMetric('Laporan terkirim',metric(data.reportCounts?.submitted),'check','done','rincian laporan')].join('');
+  const items = data.recent ?? data.queue;
+  const register = section('Register pengajuan',visualRegister(items,route),routeButton(route,'Lihat semua','small quiet'));
+  const task = personal ? section('Tindak lanjut laporan',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>${metric(data.reportsDue)} rincian perlu diisi</strong><small>Buka laporan hasil pekerjaan Anda.</small></div>${routeButton('report','Buka laporan','small primary')}</div>`) : section('Antrean keputusan',visualQueueCards(data.queue,route),routeButton(route,'Lihat semua','small quiet'));
+  let budget;
+  if (personal) {
+    budget = section('Estimasi netto pribadi',`<strong class="visual-money">${amount(data.net)}</strong>`);
+  } else {
+    const ready = position && !position.error;
+    const figures = ready ? `<div class="visual-budget-values"><div><small>Pagu tahunan</small><strong>${amount(position.paguGross)}</strong></div><div><small>Total disetujui</small><strong>${amount(position.committedGross)}</strong></div><div><small>Sisa pagu</small><strong>${amount(position.remaining)}</strong></div></div>${budgetBar(position)}` : position?.scheduled ? `<p class="muted">Pagu TA ${esc(position.scheduled.year)} mulai berlaku ${dateLabel(position.scheduled.date)} WITA.</p>` : errorHtml(position?.error || {});
+    const actions = revised ? revisedDashboardActions(ui.identity.role,f.period) : routeButton('budget','Detail anggaran','small');
+    budget = section('Posisi pagu satker',figures+actions);
+  }
+  const year = f.period.slice(0,4);
+  const chart = section('Lembur per bulan',visualMonthlySwitcher(data,year));
+  return {html:head+`<div class="visual-dashboard compact-dashboard"><div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid"><div class="visual-dashboard-main">${register}</div><div class="visual-dashboard-side">${chart}${task}${budget}${section('SPKL',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>Surat perintah kerja lembur</strong><small>Dokumen persetujuan yang tersedia.</small></div>${routeButton('spkl','Arsip','small')}</div>`)}</div></div></div>`,bind(root) { bindFilter(root,'dashboard'); bindVisualRegister(root,items,route); bindVisualMonthly(root,data,year); }};
+}
+
+function enhanceVisualPanels(root) {
+  if (root.dataset.view !== 'dashboard') return;
+  for (const panel of root.querySelectorAll('section.panel')) {
+    const header = panel.querySelector(':scope > .panel-head');
+    const body = panel.querySelector(':scope > .panel-body');
+    const title = header?.querySelector('h2')?.textContent;
+    if (!title || !body) continue;
+    const controls = document.createElement('div');
+    controls.className = 'visual-panel-tools';
+    for (const action of Array.from(header.children).filter(node => node.tagName !== 'H2')) controls.append(action);
+    const collapse = document.createElement('button');
+    collapse.type = 'button'; collapse.className = 'visual-panel-tool'; collapse.textContent = '−'; collapse.setAttribute('aria-label','Ciutkan '+title); collapse.setAttribute('aria-expanded','true');
+    collapse.addEventListener('click',() => {
+      body.hidden = !body.hidden;
+      collapse.textContent = body.hidden ? '+' : '−';
+      collapse.setAttribute('aria-expanded',String(!body.hidden));
+      collapse.setAttribute('aria-label',(body.hidden ? 'Buka ' : 'Ciutkan ')+title);
+    });
+    const expand = document.createElement('button');
+    expand.type = 'button'; expand.className = 'visual-panel-tool'; expand.textContent = '⤢'; expand.setAttribute('aria-label','Perbesar '+title);
+    expand.addEventListener('click',() => {
+      if (body.hidden) collapse.click();
+      const marker = document.createComment('Panel asal');
+      panel.before(marker);
+      const dialog = document.createElement('dialog');
+      dialog.className = 'visual-panel-dialog'; dialog.setAttribute('aria-label',title);
+      const close = document.createElement('button');
+      close.type = 'button'; close.className = 'button primary small visual-expand-close'; close.textContent = 'Tutup panel';
+      close.addEventListener('click',() => dialog.close());
+      dialog.append(panel,close); root.append(dialog);
+      expand.hidden = true;
+      dialog.addEventListener('click',event => { if (event.target === dialog) dialog.close(); });
+      dialog.addEventListener('close',() => {
+        if (marker.isConnected) marker.replaceWith(panel);
+        expand.hidden = false; dialog.remove(); expand.focus();
+      },{once:true});
+      dialog.showModal(); close.focus();
+    });
+    controls.append(collapse,expand); header.append(controls);
+  }
+}
+
+function bindFilter(root, route, params = {}, defaults = null) {
+  root.querySelector('[data-filter]')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    Object.assign(ui.filters.get(route), formValues(event.currentTarget), {page:1});
+    const submit = event.submitter || event.currentTarget.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    try {
+      await go(route,params,{keepScroll:true,preserveContent:true,focusSelector:'[data-filter] button[type="submit"]'});
+    } finally {
+      if (submit?.isConnected) submit.disabled = false;
+    }
+  });
+  if (!defaults) return;
+  root.querySelectorAll('[data-clear-filter]').forEach(button => button.addEventListener('click',async () => {
+    ui.filters.set(route,{...defaults});
+    button.disabled = true;
+    try { await go(route,params,{keepScroll:true,preserveContent:true,focusSelector:'[data-filter] button[type="submit"]'}); }
+    finally { if (button.isConnected) button.disabled = false; }
+  }));
+}
+function filterForm(body, action = '', reset = '') { return `<form class="controls ui-filter" data-filter>${body}<button class="button" type="submit">Terapkan</button>${reset}${action ? `<div class="portal-filter-action">${action}</div>` : ''}</form>`; }
+function routeSwitch(label, options, current) {
+  return `<div class="route-switch" role="group" aria-label="${esc(label)}">${options.map(([route,text]) =>
+    `<button type="button" class="button${route === current ? ' primary' : ''}" data-route="${route}" aria-pressed="${route === current}">${text}</button>`).join('')}</div>`;
+}
 function monthField(value, required = true) { return field('Bulan pelaksanaan', input('period', value, `type="month"${required ? ' required' : ''}`)); }
+function monthContext(value) {
+  const time = Date.parse(`${value}-01T00:00:00Z`);
+  return Number.isFinite(time) ? new Intl.DateTimeFormat('id-ID',{month:'long',year:'numeric',timeZone:'Asia/Makassar'}).format(time) : value;
+}
+function contextNote(items) {
+  return items.length ? `<p class="muted" role="status" aria-live="polite">Konteks data · ${items.map(esc).join(' · ')}</p>` : '';
+}
 function metricUi(label, value, iconName, tone = '', note = '') {
-  return `<article class="metric summary-metric"><div class="metric-label"><span>${label}</span></div>
+  const variant = ['green','orange'].includes(tone) ? tone : 'blue';
+  return `<article class="metric summary-metric tone-${variant}"><div class="metric-label"><span>${label}</span><span class="tile" aria-hidden="true">${icon(iconName)}</span></div>
     <strong class="metric-amount">${value}</strong>${note ? `<small>${note}</small>` : ''}</article>`;
 }
-function queueTable(items, route, description = 'Belum ada pengajuan') {
+function queueTable(items, route, description = 'Belum ada pengajuan', emptyDescription = '', emptyAction = '', detailAction = null) {
+  const actionText = route === 'verification' ? 'Periksa' : route === 'approval' ? 'Putuskan' : route === 'decisions' ? 'Lihat keputusan' : 'Lihat pengajuan';
   return table(['Pengajuan','Tim','Diperbarui','Status','Aksi'], items.map(row => [
     `<strong>${esc(row.judul)}</strong><small class="table-sub">Revisi ${esc(row.revision)}</small>`, esc(teamName(row.teamId)),
-    dateLabel(row.updatedAt), badge(row.status), routeButton(route, 'Buka', 'small', row.submissionId)
-  ]), 'Daftar pengajuan', description);
+    dateLabel(row.updatedAt), badge(row.status), detailAction ? detailAction(row) : routeButton(route, actionText, 'small', row.submissionId, `${actionText} ${row.judul} · ${statusNames[row.status] ?? row.status}`)
+  ]), 'Daftar pengajuan', description,emptyDescription,emptyAction);
 }
 function annualMetrics(position) {
   return `${metricUi('Pagu tahunan',amount(position.paguGross),'wallet','','Satu pagu satker')}
@@ -324,62 +1029,51 @@ async function dashboardPage() {
   ui.initialDashboard = null;
   ui.identity = state.identity;
   const {dashboard:data,position} = state;
-  const personal = ui.identity.role === 'PEGAWAI';
-  const route = personal ? 'history' : 'records';
-  const action = personal ? routeButton('request',icon('plus')+' Pengajuan baru','primary') :
-    routeButton('records','Buka pengajuan','primary');
-  const toolbar = `<form class="controls compact-period" data-filter>${monthField(f.period)}
-    <button class="button" type="submit">Terapkan</button>${action}</form>`;
-  const head = heading('Dashboard '+roleTitle(),'',toolbar);
-  const pending = metricUi('Menunggu keputusan',number.format(data.pending),'clock','orange');
-  let main;
-  if (personal) {
-    const schedule = table(['Tanggal WITA','Durasi','Status'],data.schedule.map(row =>
-      [dateLabel(row.date),row.minutes ? minutesText(row.minutes) : '—',badge(row.status)]),'Jadwal saya');
-    main = `<div class="metric-grid overview-metrics">${pending}
-      ${metricUi('Jam disetujui',minutesText(data.approvedMinutes),'calendar','green')}
-      ${metricUi('Laporan perlu diisi',number.format(data.reportsDue),'file','orange')}
-      ${metricUi('Estimasi netto',amount(data.net),'wallet')}</div>
-      <div class="overview-grid">${section('Jadwal saya',schedule,routeButton('personal','Lembur Saya','small'))}
-      ${section('Pengajuan saya',queueTable(data.queue,route),routeButton('report','Buka laporan','small'))}</div>`;
-  } else {
-    const positionReady = position && !position.error;
-    const figures = positionReady ? annualMetrics(position) :
-      `${metricUi('Pagu tahunan',position?.scheduled ? amount(position.scheduled.gross) : '—','wallet','',position?.scheduled ? 'Terjadwal' : '')}
-       ${metricUi('Komitmen bruto','—','check')}${metricUi('Sisa pagu','—','wallet')}`;
-    const budget = positionReady ? budgetBar(position) :
-      position?.scheduled ? `<p class="muted">Pagu TA ${esc(position.scheduled.year)} mulai berlaku ${dateLabel(position.scheduled.date)} WITA.</p>` :
-      errorHtml(position?.error || {});
-    main = `<div class="metric-grid overview-metrics">${figures}${pending}</div>
-      <div class="overview-grid dashboard-officer">
-      ${section('Antrean keputusan',queueTable(data.queue,route))}
-      <div class="stack">${section('Posisi pagu satker',budget+revisedDashboardActions(ui.identity.role,f.period))}
-      <details class="panel compact-details"><summary>Komitmen menurut tanggal</summary>${trendChart(data.trend)}</details></div></div>`;
-  }
-  return {html:head+'<div class="stack compact-dashboard">'+main+'</div>',bind:root => bindFilter(root,'dashboard')};
+  return visualDashboard(data,position,f);
 }
 
 
 async function listPage(route, params) {
   if (params.id) return requestDetailPage(route, params.id);
-  const defaults = {status:({approval:'KPA_REVIEW', verification:'SUBMITTED', decisions:'APPROVED'})[route] ?? '', query:'', period:'', page:1};
+  const defaults = {status:({approval:'KPA_REVIEW', verification:'SUBMITTED'})[route] ?? '', query:'', period:'', page:1};
   const f = filters(route, defaults);
   const data = await rpcCall('submission.list',submissionListPayload(route,f));
   const statuses = route === 'approval' ? ['KPA_REVIEW'] : route === 'verification' ? ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED'] :
     route === 'decisions' ? ['APPROVED','PARTIALLY_APPROVED','REJECTED'] : ['DRAFT','SUBMITTED','ADMIN_REVIEW','KPA_REVIEW','REVISION_REQUIRED','APPROVED','PARTIALLY_APPROVED','REJECTED'];
+  const employeeScope = ui.identity.role === 'PEGAWAI' && ['history','personal'].includes(route);
+  const scopeSwitch = employeeScope ? routeSwitch('Cakupan pengajuan', [['history','Saya ajukan'],['personal','Melibatkan saya']],route) : '';
   const exportAll = route === 'records' ? exportButton({type:'DAFTAR_PENGAJUAN'},'PDF Seluruh Pengajuan') : '';
-  const action = (route === 'history' || (route === 'records' && ui.identity.role === 'ADMIN')) ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : '';
+  const action = employeeScope || route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : '';
+  const activeFilters = [
+    ...(f.period ? [`Bulan · ${monthContext(f.period)}`] : []),
+    ...(f.query.trim() ? [`Pencarian · “${f.query.trim()}”`] : []),
+    ...(f.status && f.status !== defaults.status ? [`Status · ${statusNames[f.status] ?? f.status}`] : [])
+  ];
+  const hasActiveFilters = activeFilters.length > 0;
+  const resetFilter = hasActiveFilters ? '<button class="button quiet" type="button" data-clear-filter>Hapus filter</button>' : '';
   const filter = filterForm((route === 'history' ? monthField(f.period,false) : '') +
     field('Cari pengajuan', input('query',f.query,'type="search" maxlength="150" placeholder="Judul atau ID"')) +
-    field('Status', `<select name="status">${['history','personal','records'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),action+exportAll);
+    field('Status', `<select name="status">${['history','personal','records','decisions'].includes(route) ? option('','Semua status',f.status) : ''}${statuses.map(value => option(value,statusNames[value],f.status)).join('')}</select>`),action+exportAll,resetFilter);
   const shown = route === 'decisions' ? data.items.filter(row => statuses.includes(row.status)) : data.items;
   const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
-  return {html:`${heading(titles[route],'Cari dan buka pengajuan yang dapat Anda akses.')}<div class="stack">${route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('history','Pengajuan Saya','small') : ''}${filter}
-    ${section(titles[route],`${queueTable(shown,route)}<div class="split pagination"><span>Halaman ${data.page} dari ${pages} · ${data.total} data</span><div class="controls">
-    ${data.page > 1 ? '<button type="button" class="button small" data-page="-1">Sebelumnya</button>' : ''}
-    ${data.page < pages ? '<button type="button" class="button small" data-page="1">Berikutnya</button>' : ''}</div></div>`)}</div>`, bind(root) {
-      bindFilter(root,route);
-      root.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => { f.page += Number(button.dataset.page); go(route); }));
+  const descriptions = {history:'Pengajuan yang Anda buat.',personal:'Pengajuan yang melibatkan Anda sebagai peserta.',records:'Daftar pengajuan sesuai akses Anda.',verification:'Pengajuan yang menunggu pemeriksaan Admin.',approval:'Pengajuan yang menunggu keputusan KPA.',decisions:'Seluruh keputusan final, termasuk persetujuan sebagian dan penolakan.'};
+  const filterContext = hasActiveFilters ? `<p class="muted" role="status" aria-live="polite">Filter aktif · ${activeFilters.map(esc).join(' · ')}</p>` : '';
+  const emptyTitle = hasActiveFilters ? 'Tidak ada hasil yang cocok' : route === 'history' ? 'Belum ada pengajuan' : 'Tidak ada pengajuan pada daftar ini';
+  const emptyDescription = hasActiveFilters ? 'Ubah kriteria pencarian atau hapus filter untuk melihat daftar.' : descriptions[route];
+  const emptyAction = hasActiveFilters ? '<button class="button" type="button" data-clear-filter>Hapus filter</button>' :
+    route === 'history' ? routeButton('request',`${icon('plus')} Buat pengajuan`,'primary') : '';
+  const pageTitle = employeeScope ? 'Pengajuan & jadwal saya' : titles[route];
+  return {html:`${heading(pageTitle,descriptions[route] || 'Cari pengajuan yang dapat Anda akses.',action)}${scopeSwitch}${route === 'records' && ui.identity.role === 'ADMIN' ? routeButton('history','Pengajuan Saya','small') : ''}<div class="stack">${filter}${filterContext}
+    ${section(titles[route],`${queueTable(shown,route,emptyTitle,emptyDescription,emptyAction)}<nav class="split pagination" aria-label="Navigasi halaman" tabindex="-1"><span aria-live="polite">Halaman ${data.page} dari ${pages} · ${data.total} data</span><div class="controls">
+    ${data.page > 1 ? '<button type="button" class="button small" aria-label="Halaman sebelumnya" data-page="-1">Sebelumnya</button>' : ''}
+    ${data.page < pages ? '<button type="button" class="button small" aria-label="Halaman berikutnya" data-page="1">Berikutnya</button>' : ''}</div></nav>`)}</div>`, bind(root) {
+      bindFilter(root,route,params,defaults);
+      root.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click',async () => {
+        f.page += Number(button.dataset.page);
+        button.disabled = true;
+        try { await go(route,params,{keepScroll:true,preserveContent:true,focusSelector:'.pagination'}); }
+        finally { if (button.isConnected) button.disabled = false; }
+      }));
     }};
 }
 
@@ -432,52 +1126,147 @@ for (const route of ['history','personal','records']) pages[route] = params => l
 function exportButton(query,label='Pratinjau',style='small') {
   return `<button type="button" class="button ${style}" data-export="${esc(JSON.stringify(query))}">${label}</button>`;
 }
+let currentPrivateDownloadUrl = null;
 function privateDownloadLink(target,data) {
+  const dialog = target.closest('dialog');
+  const tray = ensureDownloadResult();
   const bytes = Uint8Array.from(atob(data.base64),char => char.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes],{type:data.mimeType}));
-  const link = document.createElement('a');
-  link.className = 'button primary'; link.href = url; link.download = data.name; link.textContent = 'Unduh berkas';
-  target.replaceChildren(link);
-  target.closest('dialog')?.addEventListener('close',() => URL.revokeObjectURL(url),{once:true});
+  if (currentPrivateDownloadUrl) URL.revokeObjectURL(currentPrivateDownloadUrl);
+  currentPrivateDownloadUrl = URL.createObjectURL(new Blob([bytes],{type:data.mimeType}));
+  const makeLink = () => {
+    const link = document.createElement('a');
+    link.className = 'button primary'; link.href = currentPrivateDownloadUrl; link.download = data.name; link.textContent = `Unduh ${data.name}`;
+    return link;
+  };
+  target.replaceChildren(makeLink());
+  const status = tray.querySelector('[data-download-status]');
+  status.textContent = `Berkas ${data.name} siap diunduh. Tautan ini tetap tersedia saat pratinjau ditutup.`;
+  tray.querySelector('[data-download-link]').replaceChildren(makeLink());
+  tray.hidden = false;
+  if (dialog?.open) target.querySelector('a')?.focus({preventScroll:true});
+}
+function ensureDownloadResult() {
+  let tray = document.querySelector('#document-download-result');
+  if (tray) return tray;
+  tray = document.createElement('aside');
+  tray.id = 'document-download-result';
+  tray.className = 'toast stack';
+  tray.setAttribute('role','region');
+  tray.setAttribute('aria-label','Hasil dokumen terbaru');
+  tray.style.bottom = '5rem';
+  tray.style.zIndex = '1301';
+  tray.innerHTML = `<p data-download-status role="status" aria-live="polite" aria-atomic="true"></p><div class="controls" data-download-link></div><button class="button small" type="button" data-dismiss-download>Hapus pesan unduhan</button>`;
+  document.body.append(tray);
+  tray.addEventListener('click',event => {
+    if (!event.target.closest('[data-dismiss-download]')) return;
+    tray.remove();
+  });
+  return tray;
+}
+function setDocumentStatus(body,message) {
+  const status = body.querySelector('[data-document-status]');
+  if (status) status.textContent = message;
+}
+function setDocumentDialogBusy(body,busy,message='Memproses permintaan…') {
+  const modal = body.closest('dialog');
+  if (!modal) return;
+  modal.dataset.busy = String(busy);
+  if (busy) modal.setAttribute('aria-busy','true');
+  else modal.removeAttribute('aria-busy');
+  const close = modal.querySelector('[data-document-close]');
+  if (close) {
+    close.disabled = busy;
+    close.textContent = busy ? 'Tunggu…' : 'Tutup';
+  }
+  if (busy) setDocumentStatus(body,message);
+}
+async function withDocumentDialogBusy(body,message,task) {
+  setDocumentDialogBusy(body,true,message);
+  try { return await task(); }
+  catch (error) {
+    body.innerHTML = `${errorHtml(error)}<button type="button" class="button" data-retry-close>Kembali</button>`;
+    const alert = body.querySelector('[role="alert"]');
+    alert?.setAttribute('tabindex','-1'); alert?.focus();
+    body.querySelector('[data-retry-close]')?.addEventListener('click',() => body.closest('dialog')?.close());
+  } finally { setDocumentDialogBusy(body,false); }
+}
+async function withDocumentFormBusy(form,message,task) {
+  if (form.getAttribute('aria-busy') === 'true') return;
+  const body = form.closest('[data-document-body]');
+  const modal = body?.closest('dialog');
+  const controls = [...form.querySelectorAll('button,input,select,textarea')].filter(node => !node.disabled);
+  const feedback = form.querySelector('[data-feedback]');
+  form.setAttribute('aria-busy','true');
+  controls.forEach(node => { node.disabled = true; });
+  setDocumentDialogBusy(body,true,message);
+  if (feedback) feedback.innerHTML = `<p role="status" aria-live="polite">${esc(message)}</p>`;
+  try {
+    await task();
+    if (feedback) feedback.replaceChildren();
+  } catch (error) {
+    if (feedback) { feedback.innerHTML = errorHtml(error); feedback.focus(); }
+    else showNotice(error.message || 'Permintaan gagal diproses.');
+  } finally {
+    form.removeAttribute('aria-busy');
+    controls.forEach(node => { node.disabled = false; });
+    setDocumentDialogBusy(body,false);
+  }
 }
 function documentDialog(title) {
   const modal = document.querySelector('#confirm-dialog');
+  if (modal.open) return null;
+  if (!modal.dataset.documentCloseGuard) {
+    modal.addEventListener('cancel',event => { if (modal.dataset.busy === 'true') event.preventDefault(); });
+    modal.dataset.documentCloseGuard = 'true';
+  }
   modal.classList.add('wide-dialog');
-  modal.innerHTML = `<div class="split"><h2 id="confirm-title">${esc(title)}</h2><form method="dialog"><button class="button" type="submit">Tutup</button></form></div><div data-document-body class="stack"><p role="status">Memuat data…</p></div>`;
+  modal.dataset.busy = 'false';
+  modal.innerHTML = `<div class="split"><h2 id="confirm-title">${esc(title)}</h2><form method="dialog"><button class="button" type="submit" data-document-close autofocus>Tutup</button></form></div><div data-document-body class="stack"><p data-document-status role="status" aria-live="polite" aria-atomic="true">Memuat data dari Apps Script…</p></div>`;
   modal.addEventListener('close',() => modal.classList.remove('wide-dialog'),{once:true});
   modal.showModal();
   return modal.querySelector('[data-document-body]');
 }
 async function openDocPreview(query) {
   const body = documentDialog('Pratinjau dokumen');
-  try {
+  if (!body) return;
+  await withDocumentDialogBusy(body,'Memuat pratinjau dokumen dari Apps Script…',async () => {
     const data = await rpcCall('document.preview',query);
-    if (!body.isConnected) return;
+    if (!body.isConnected || !body.closest('dialog')?.open) return;
     const allowed = !((query.type === 'SPKL' && ui.identity.role === 'KPA') || (query.type === 'DAFTAR_HADIR' && ui.identity.role !== 'ADMIN'));
     const enabled = allowed && ui.identity.documentsEnabled && data.rows.length > 0;
     const formats = ['SPKL','DAFTAR_HADIR','DAFTAR_PENGAJUAN'].includes(query.type) ? ['PDF'] : ['PDF','XLSX'];
-    body.innerHTML = `<div class="split"><strong>${esc(data.title)}</strong>${badge(data.status ?? 'DRAFT')}</div><p>${esc(data.detail)}</p><p class="muted">${esc(data.note)}</p>
+    body.innerHTML = `<p data-document-status role="status" aria-live="polite" aria-atomic="true"></p><div class="split"><strong>${esc(data.title)}</strong>${badge(data.status ?? 'DRAFT')}</div><p>${esc(data.detail)}</p><p class="muted">${esc(data.note)}</p>
       ${table(data.headers,data.rows.map(row => row.map(value => esc(typeof value === 'number' ? number.format(value) : value))),data.title,'Tidak ada data untuk filter ini.')}
       ${data.footnote ? '<p class="muted">'+esc(data.footnote)+'</p>' : ''}
       ${data.totals && data.rows.length ? `<p>Bruto ${amount(data.totals.money[2])} · PPh 21 ${amount(data.totals.money[3])} · Netto ${amount(data.totals.money[4])}</p>` : ''}
       ${enabled ? `<form class="stack"><div class="controls">${formats.map(format => `<button type="submit" class="button" value="${format}">Siapkan ${format === 'XLSX' ? 'Excel' : 'PDF'}</button>`).join('')}</div><div data-feedback tabindex="-1"></div><div data-file></div></form>` :
         !data.rows.length ? '' : (!allowed ? '<p class="muted">Pembuatan dokumen ini dilakukan Admin. File yang sudah tersedia dapat diunduh dari daftar dokumen.</p>' : unavailable('Penyimpanan Drive privat perlu dikonfigurasi untuk mengunduh dokumen.'))}`;
+    setDocumentStatus(body,data.rows.length ? `Pratinjau ${data.title} siap. ${data.rows.length} baris.` : `Pratinjau ${data.title} siap. Tidak ada data untuk filter ini.`);
     const form = body.querySelector('form');
     form?.addEventListener('submit',event => {
       event.preventDefault();
       const format = event.submitter?.value ?? formats[0];
-      whileBusy(form, async () => {
+      withDocumentFormBusy(form,`Menyiapkan ${format === 'XLSX' ? 'file Excel' : 'file PDF'}…`,async () => {
+        setDocumentStatus(body,`Menyiapkan ${format === 'XLSX' ? 'file Excel' : 'file PDF'}…`);
         const artifact = await rpcCall('document.generate',{query,format,datasetId:data.datasetId});
+        setDocumentStatus(body,'Dokumen siap. Mengambil file dari Drive privat…');
         const file = await rpcCall('document.download',{documentId:artifact.documentId});
         privateDownloadLink(form.querySelector('[data-file]'),file);
+        setDocumentStatus(body,`File ${file.name} siap diunduh.`);
       });
     });
-  } catch (error) { body.innerHTML = errorHtml(error); }
+  });
 }
 async function openFile(action,payload) {
   const body = documentDialog('Unduhan privat');
-  try { privateDownloadLink(body,await rpcCall(action,payload)); }
-  catch (error) { body.innerHTML = errorHtml(error); }
+  if (!body) return;
+  await withDocumentDialogBusy(body,'Mengambil berkas dari Drive privat…',async () => {
+    const file = await rpcCall(action,payload);
+    if (!body.isConnected || !body.closest('dialog')?.open) return;
+    body.innerHTML = `<p data-document-status role="status" aria-live="polite" aria-atomic="true">File siap diunduh.</p><div data-file></div>`;
+    privateDownloadLink(body.querySelector('[data-file]'),file);
+    setDocumentStatus(body,`File ${file.name} siap diunduh.`);
+  });
 }
 function uploadInput(id,kind) {
   return `<form class="stack attachment-form" data-upload="${esc(id)}" data-kind="${kind}">${field('Bukti PDF, JPG, atau PNG',
@@ -530,9 +1319,9 @@ function draftRequired(label, control) {
 function draftRow(employees, line = {}) {
   return `<fieldset class="draft-row"><legend class="sr-only">Rincian peserta</legend><div class="compact-participant">
     ${draftRequired('Pegawai', employeeSelect(employees,line.employeeId))}
-    ${draftRequired('Tanggal WITA',input('date',line.date,'type="date" required'))}
+    <div class="compact-date-field">${draftRequired('Tanggal WITA',input('date',line.date,'type="date" required'))}
+    <label class="day-toggle"><input type="checkbox" name="holiday" ${line.holiday ? 'checked' : ''}>Hari libur</label></div>
     ${draftRequired('Durasi (jam)',input('durationHours',line.durationHours,'type="number" min="1" max="8" step="1" required'))}
-    <label class="day-toggle"><input type="checkbox" name="holiday" ${line.holiday ? 'checked' : ''}>Hari libur</label>
     <div class="controls"><button type="button" class="button quiet small" data-copy>Salin</button>
     <button type="button" class="button danger small" data-remove>Hapus</button></div></div></fieldset>`;
 }
@@ -545,8 +1334,14 @@ function syncDraft(form) {
     node.setCustomValidity(node.value && !node.value.trim() ? 'Isi kolom ini dengan teks.' : '');
   });
   const rows = [...form.querySelectorAll('.draft-row')];
-  const data = rows.map(row => {
+  const data = rows.map((row,index) => {
     const details = rowData(row);
+    const label = row.querySelector('[data-row-label]');
+    const selected = row.querySelector('[name=employeeId]')?.selectedOptions?.[0];
+    const participant = selected?.value ? selected.textContent.trim() : '';
+    const date = row.querySelector('[name=date]')?.value;
+    const identity = [participant,date ? dateLabel(date) : ''].filter(Boolean).join(' · ');
+    if (label) label.textContent = `Jadwal ${index + 1}${identity ? ` · ${identity}` : ''}`;
     details.durationHours = Number(details.durationHours);
     row.querySelector('[name=durationHours]').max = details.holiday ? 8 : 6;
     return details;
@@ -568,10 +1363,10 @@ async function draftPage(id) {
   const list = ui.identity.role === 'ADMIN' ? 'records' : 'history';
   const initialRows = (record ? record.original : [{}]).map(row => draftRow(loaded?.employees || [],row)).join('');
   return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(list,'Daftar pengajuan'))}
-    <form class="flow-layout" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><div class="field-grid">
+    <form class="flow-layout compact-request" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><p class="visual-required-note"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p><div class="field-grid">
     ${draftRequired('Tim kegiatan',`<select name="teamId" required>${option('','Pilih tim',record?.teamId)}${teams.map(team => option(team.id,team.name,record?.teamId)).join('')}</select>`)}
     ${draftRequired('Judul kegiatan',input('judul',record?.judul,'required maxlength="4000"'))}</div>
-    ${draftRequired('Uraian pekerjaan',`<textarea name="uraian" rows="2" required maxlength="4000">${esc(record?.uraian ?? record?.original[0]?.uraian)}</textarea>`)}</div>`)}
+    </div>`)}
     ${section('Jadwal dan peserta',`<div data-employee-status role="status"></div><div class="stack" data-rows>${initialRows}</div>
     <p class="retry-row"><button class="button" type="button" data-add>${icon('plus')} Tambah pegawai</button></p>`)}</div>
     <aside class="stack flow-aside draft-summary">${section('Ringkasan pengajuan',`<div class="stack"><p data-draft-summary aria-live="polite"></p>
@@ -654,9 +1449,9 @@ async function draftPage(id) {
           form.querySelector('[data-add]').focus();
           return;
         }
-        const {teamId,judul,uraian} = formValues(form);
+        const {teamId,judul} = formValues(form);
         if (send && !await confirmation('Kirim pengajuan?', 'Admin atau KPA akan menetapkan keputusan untuk jadwal ini.', 'Kirim pengajuan')) return;
-        const payload = {header:{teamId,judul,uraian},details,...(current ? {submissionId:current.submissionId} : {})};
+        const payload = {header:{teamId,judul},details,...(current ? {submissionId:current.submissionId} : {})};
         whileBusy(form,async () => {
           current = await rpcCall(send ? 'submission.sendDraft' : 'submission.saveDraft',payload,current?.version ?? 0);
           if (!form.isConnected) return;
@@ -815,7 +1610,7 @@ function bindReportActualInputs(root) {
   });
 }
 
-async function openDurationAdjustment(route,record,line) {
+async function openDurationAdjustment(route,record,line,refresh = () => go(route,{id:record.submissionId})) {
   const body = documentDialog('Koreksi pengajuan lembur');
   const max = Math.floor(record.original.find(row => row.detailId === line.detailId)?.durationHours ?? line.durationHours);
   body.innerHTML = `<form class="stack">
@@ -837,12 +1632,12 @@ async function openDurationAdjustment(route,record,line) {
         cancel,...(cancel ? {} : {durationHours:Number(values.durationHours)}),reason:values.reason},record.version);
       document.querySelector('#confirm-dialog').close();
       showNotice('Koreksi tersimpan.');
-      await go(route,{id:record.submissionId});
+      await refresh();
     });
   });
 }
 
-async function requestDetailPage(route,id) {
+async function requestDetailPage(route,id,options = {}) {
   const {record,employees} = await rpcCall('submission.form',{submissionId:id});
   const names = new Map(employees.map(row => [row.employeeId,row.name]));
   const role = ui.identity.role;
@@ -850,8 +1645,9 @@ async function requestDetailPage(route,id) {
   const editableDraft = record.isRequester && ['DRAFT','REVISION_REQUIRED'].includes(record.status);
   const canDecide = official && ['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW'].includes(record.status);
   const canAdjust = role === 'ADMIN' && !record.locked && ['APPROVED','PARTIALLY_APPROVED'].includes(record.status);
-  const titleActions = routeButton(route,'Kembali') +
-    (editableDraft ? routeButton('request','Edit draf','primary',id) : '')+
+  const refresh = options.refresh || (() => go(route,{id}));
+  const titleActions = (options.modal ? '' : routeButton(route,'Kembali')) +
+    (editableDraft && !options.modal ? routeButton('request','Edit draf','primary',id) : '')+
     (official && record.status !== 'DRAFT' ? exportButton({type:'DAFTAR_PENGAJUAN',submissionId:id},'PDF Pengajuan') : '');
   const original = table(['Pegawai','Tanggal WITA','Diminta','Jenis hari'],record.original.map(row => [
     esc(names.get(row.employeeId) ?? row.employeeId),dateLabel(row.date),actualHoursText(row.durationHours),
@@ -865,18 +1661,18 @@ async function requestDetailPage(route,id) {
     ]),'Keputusan') : '';
   const decisionForm = canDecide ? `<form class="compact-decision stack" data-duration-decisions novalidate>
     ${section('Keputusan per rincian',durationRows(record,names))}
-    ${section('Simpan keputusan',`<div data-preview role="status"></div><div data-feedback tabindex="-1"></div>
+    ${section('Simpan keputusan',`<div data-preview role="status" aria-live="polite" aria-atomic="true"></div><div data-feedback tabindex="-1"></div>
       <div class="controls"><button class="button" type="submit" value="preview">Hitung dampak</button>
       <button class="button primary" type="submit" value="commit">Tetapkan keputusan</button></div>`)}</form>` : '';
   const lock = canAdjust ? '<form data-lock class="controls"><button class="button primary">Kunci pengajuan</button><div data-feedback tabindex="-1"></div></form>' : '';
   return {html:heading(esc(record.judul),esc(teamName(record.teamId)),titleActions)+`<div class="stack">
-    ${section('Informasi kegiatan',badge(record.locked ? 'LOCKED' : record.status)+`<p>${esc(record.uraian ?? record.original[0]?.uraian ?? '')}</p>`)}
+    ${section('Informasi kegiatan',badge(record.locked ? 'LOCKED' : record.status)+(record.uraian && record.uraian !== record.judul ? `<p>${esc(record.uraian)}</p>` : ''))}
     ${decisionForm || section('Rincian pengajuan',original)}
     ${afterDecision ? section('Keputusan lembur',afterDecision+lock) : ''}</div>`,
     bind(root) {
       root.addEventListener('click',event => {
         const trigger = event.target.closest('[data-adjust]');
-        if (trigger && canAdjust) openDurationAdjustment(route,record,record.final.details.find(row => row.approvalDetailId === trigger.dataset.adjust));
+        if (trigger && canAdjust) openDurationAdjustment(route,record,record.final.details.find(row => row.approvalDetailId === trigger.dataset.adjust),refresh);
       });
       const lockForm = root.querySelector('[data-lock]');
       lockForm?.addEventListener('submit',async event => {
@@ -885,7 +1681,7 @@ async function requestDetailPage(route,id) {
         await whileBusy(lockForm,async () => {
           await rpcCall('submission.lock',{submissionId:id},record.version);
           showNotice('Pengajuan dikunci.');
-          await go(route,{id});
+          await refresh();
         });
       });
       const form = root.querySelector('[data-duration-decisions]');
@@ -918,16 +1714,22 @@ async function requestDetailPage(route,id) {
           return {detailId:row.dataset.decision,decision:values.choice,holiday:values.holiday,
             ...(values.choice === 'APPROVED' ? {durationHours:Number(values.durationHours)} : {}),reason:values.reason};
         });
-        if (!preview && !await confirmation('Tetapkan keputusan?', 'Durasi yang disetujui membentuk komitmen pagu dan SPKL.', 'Tetapkan')) return;
         await whileBusy(form,async () => {
-          const result = await rpcCall(preview ? 'approval.preview' : 'approval.finalize',{submissionId:id,decisions},record.version);
+          const payload = {submissionId:id,decisions};
+          if (!preview) form.querySelector('[data-preview]').textContent = 'Memeriksa ulang komitmen dan sisa pagu…';
+          const result = await rpcCall('approval.preview',payload);
+          const approvedCount = decisions.filter(row => row.decision === 'APPROVED').length;
+          const summary = result.budget
+            ? `${approvedCount} rincian disetujui. Komitmen bruto ${amount(result.budget.candidateGross)} · sisa pagu ${amount(result.budget.remaining)}.`
+            : `${approvedCount} rincian disetujui. Tidak ada komitmen pagu untuk keputusan ini.`;
+          form.querySelector('[data-preview]').innerHTML = `<div class="callout">${esc(summary)}</div>`;
           if (preview) {
-            form.querySelector('[data-preview]').textContent = result.budget ?
-              'Komitmen '+amount(result.budget.candidateGross)+' · Sisa pagu '+amount(result.budget.remaining) : 'Seluruh rincian ditolak.';
             return;
           }
+          if (!await confirmation('Tetapkan keputusan final?',summary+' Server akan memeriksa ulang jadwal dan pagu saat mencatat keputusan.','Tetapkan keputusan')) return;
+          await rpcCall('approval.finalize',payload,record.version);
           showNotice('Keputusan tersimpan.');
-          await go(route,{id});
+          await refresh();
         });
       });
     }};
@@ -937,28 +1739,57 @@ async function requestDetailPage(route,id) {
 async function reportPage() {
   const f = filters('report',{period:boardMonth()});
   const records = await rpcCall('report.mine',{period:f.period});
-  const forms = records.map(row => `<div class="stack"><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}" data-approved-minutes="${row.approvedMinutes ?? 0}" data-finished="${row.finished}">
-    <div class="split"><h2>${esc(row.title ?? 'Jadwal disetujui')}</h2>${badge(row.status)}</div>
+  const forms = records.map(row => {
+    const exists = row.outcome != null || ['SUBMITTED','VERIFIED','REVISION_REQUIRED'].includes(row.status);
+    const action = exists || row.editable ? `<button type="button" class="button small primary" data-report-open="${exists ? 'view' : 'edit'}" aria-expanded="false">${exists ? 'Lihat laporan' : 'Buat laporan'}</button>` : '';
+    return `<div class="stack" data-report-card><form class="panel ui-action stack" data-report="${esc(row.approvalDetailId)}" data-version="${row.version}" data-approved-minutes="${row.approvedMinutes ?? 0}" data-finished="${row.finished}">
+    <div class="split"><h2>${esc(row.title ?? 'Jadwal disetujui')}</h2><div class="controls">${badge(exists && row.editable && row.status === 'INCOMPLETE' ? 'DRAFT' : row.status)}${action}</div></div>
     <p class="muted">${esc(row.name ?? '')}${row.nip ? ` · ${esc(row.nip)}` : ''}${row.grade ? ` · ${esc(row.grade)}` : ''}</p>
     <p class="muted">${dateLabel(row.date)} · ${minutesText(row.approvedMinutes)} disetujui${row.holiday ? ' · Hari libur' : ''}</p>
     <p>${esc(row.task ?? '')}</p>
     ${row.actualMinutes == null ? '' : `<p class="muted">${esc(row.start)}–${esc(row.end)} WITA · ${minutesText(row.actualMinutes)} ${row.finished ? 'aktual' : 'rencana'} · ${minutesText(row.payableMinutes)} diperhitungkan</p>`}
     ${row.reason ? `<p class="callout">${esc(row.reason)}</p>` : ''}
-    ${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 09:00" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 21:00" required'))}</div><p class="muted" data-actual-duration aria-live="polite"></p>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea><small class="muted" data-word-count aria-live="polite">0/10 kata minimum</small>`)}
-      <div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan draf</button></div>` : `<p>${esc(row.outcome ?? 'Belum diisi')}</p>`}</form>
-    ${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}
-    ${ui.identity.attachmentsEnabled && row.editable ? uploadInput(row.approvalDetailId,'DETAIL_PERSETUJUAN') : ''}</div>`);
+    <div data-report-view hidden class="report-readonly stack"><strong>Hasil pekerjaan</strong><p>${esc(row.outcome ?? 'Belum diisi')}</p>${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}<div class="controls">${row.editable ? '<button type="button" class="button primary" data-report-open="edit">Edit laporan</button>' : ''}<button type="button" class="button" data-report-close>Tutup</button></div></div>
+    <div data-report-editor hidden class="stack">${row.editable ? `<div class="field-grid report-times">${draftRequired('Mulai WITA',input('start',row.start,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 09:00" required'))}${draftRequired('Selesai WITA',input('end',row.end,'type="text" inputmode="numeric" placeholder="HH:MM" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" title="Format 24 jam, contoh 21:00" required'))}</div><p class="muted" data-actual-duration aria-live="polite"></p>${field('Hasil pekerjaan aktual',`<textarea name="hasilPekerjaan" maxlength="4000" required>${esc(row.outcome)}</textarea><small class="muted" data-word-count aria-live="polite">0/10 kata minimum</small>`)}
+      <div data-feedback tabindex="-1"></div><div class="controls"><button class="button primary" type="submit">Simpan draf</button><button type="button" class="button" data-report-close>Batal</button></div>` : ''}</div></form>
+    ${ui.identity.attachmentsEnabled && row.editable ? `<div data-report-upload hidden>${row.attachments.length ? section('Bukti tersimpan',fileLinks(row.attachments)) : ''}${uploadInput(row.approvalDetailId,'DETAIL_PERSETUJUAN')}</div>` : ''}</div>`;
+  });
   const report = records.find(row => row.reportId && row.editable && row.finished);
   const submit = ui.identity.documentsEnabled && ui.identity.evidenceConfigured && report && records.some(row => row.finished) && ['INCOMPLETE','REVISION_REQUIRED','SUBMITTED','VERIFIED'].includes(report.reportStatus) ?
     `<form class="panel ui-action stack" data-report-submit="${esc(report.reportId)}" data-version="${report.version}">
     <div data-feedback tabindex="-1"></div><p>PDF laporan periode dan dokumentasi tersimpan di Drive privat dan tampil di Laporan Terkirim.</p>
     <div><button class="button primary" type="submit">Kirim dan arsipkan PDF</button></div></form>` : '';
-  return {html:`${heading('Laporan Individu','Isi hasil pekerjaan berdasarkan jadwal yang disetujui.',forms.length ? exportButton({type:'LAPORAN_INDIVIDU',period:f.period},'Pratinjau laporan','') + routeButton('reportArchive','Laporan Terkirim','small') : routeButton('reportArchive','Laporan Terkirim','small'))}<div class="stack">
-    ${filterForm(monthField(f.period))}${forms.length ? forms.join('') : section('Jadwal disetujui',blank('Belum ada jadwal disetujui pada periode ini'))}
+  return {html:`${heading('Laporan Individu','Isi hasil pekerjaan berdasarkan jadwal yang disetujui.',forms.length ? exportButton({type:'LAPORAN_INDIVIDU',period:f.period},'Pratinjau laporan','') + routeButton('reportArchive','Laporan Terkirim','small') : routeButton('reportArchive','Laporan Terkirim','small'))}
+    ${routeSwitch('Bagian laporan', [['report','Isi hasil'],['reportArchive','Laporan terkirim']], 'report')}<div class="stack">
+    ${filterForm(monthField(f.period))}${records.some(row => row.editable) ? '<p class="visual-required-note"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p>' : ''}${forms.length ? forms.join('') : section('Jadwal disetujui',blank('Belum ada jadwal disetujui pada periode ini'))}
     ${submit}${!ui.identity.evidenceConfigured || !ui.identity.documentsEnabled ? unavailable('Pengiriman memerlukan penyimpanan Drive privat dan ketentuan bukti.') : ''}</div>`, bind(root) {
     bindFilter(root,'report');
     bindUploads(root,'report');
     bindReportActualInputs(root);
+    root.querySelectorAll('[data-report-card]').forEach(card => {
+      const trigger = card.querySelector('[data-report-open]');
+      const view = card.querySelector('[data-report-view]');
+      const editor = card.querySelector('[data-report-editor]');
+      const upload = card.querySelector('[data-report-upload]');
+      card.addEventListener('click',event => {
+        const open = event.target.closest('[data-report-open]');
+        const close = event.target.closest('[data-report-close]');
+        if (!open && !close) return;
+        const leavingEditor = close && !editor.hidden;
+        const mode = open?.dataset.reportOpen || (leavingEditor && trigger?.dataset.reportOpen === 'view' ? 'view' : '');
+        if (leavingEditor) {
+          const form = card.querySelector('form[data-report]');
+          form.reset();
+          form.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        view.hidden = mode !== 'view';
+        editor.hidden = mode !== 'edit';
+        if (upload) upload.hidden = mode !== 'edit';
+        trigger?.setAttribute('aria-expanded',String(Boolean(mode)));
+        if (!mode) trigger?.focus();
+        else (mode === 'view' ? view : editor).querySelector('input,textarea,button')?.focus();
+      });
+    });
     const submitForm = root.querySelector('[data-report-submit]');
     submitForm?.addEventListener('submit',event => {
       event.preventDefault();
@@ -985,9 +1816,10 @@ async function reportArchivePage() {
   const records = await rpcCall('report.archiveList',{period:f.period});
   const rows = records.map(row => [
     esc(row.employee ?? '—'),esc(row.period),esc(dateLabel(row.sentAt)),esc(row.version),
-    row.files.map(file => `<button type="button" class="button small" data-archive-file="${esc(file.attachmentId)}">${file.isPdf ? 'PDF laporan' : esc(file.name)}</button>`).join(' ')
+    row.files.map(file => `<button type="button" class="button small" data-archive-file="${esc(file.attachmentId)}">${file.isPdf ? 'Lihat laporan' : esc(file.name)}</button>`).join(' ')
   ]);
   return {html:`${heading('Laporan Terkirim','PDF laporan dan dokumentasi dari Drive privat.',routeButton('report','Buat laporan','small'))}
+    ${routeSwitch('Bagian laporan', [['report','Isi hasil'],['reportArchive','Laporan terkirim']], 'reportArchive')}
     <div class="stack">${filterForm(monthField(f.period))}${section('Arsip berkas',
     table(['Pegawai','Periode','Tanggal kirim','Versi','Berkas'],rows,'Laporan terkirim','Belum ada PDF yang dikirim pada periode ini.'))}</div>`,
     bind(root) {

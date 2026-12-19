@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; object-src 'none'">
   <title>SILEMBUR | BPS Kabupaten Lembata</title>
   <link rel="icon" href="logo-bps.png">
   <link rel="stylesheet" href="app.css">
@@ -19,6 +19,21 @@
   <dialog id="confirm-dialog" class="tool-dialog" aria-labelledby="confirm-title"></dialog>
   <div id="live" class="sr-only" role="status" aria-live="polite"></div>
   <div id="notice" class="toast" role="status" hidden></div>
+  <aside id="rpc-monitor" class="rpc-monitor" hidden aria-label="Pemantauan kinerja aplikasi">
+    <button id="rpc-monitor-toggle" class="rpc-monitor-toggle" type="button" aria-controls="rpc-monitor-panel" aria-expanded="false">
+      <span class="rpc-monitor-light" aria-hidden="true"></span><span class="rpc-monitor-summary" role="status" aria-live="polite">Pantau backend</span>
+      <span class="rpc-monitor-total" data-rpc-total>0</span>
+    </button>
+    <section id="rpc-monitor-panel" class="rpc-monitor-panel" aria-labelledby="rpc-monitor-title" hidden>
+      <header class="rpc-monitor-head"><div><p>KINERJA APLIKASI</p><h2 id="rpc-monitor-title">Aktivitas Apps Script</h2></div>
+        <button type="button" class="rpc-monitor-close" data-rpc-close aria-label="Tutup pemantauan">×</button></header>
+      <p class="rpc-monitor-explainer">Durasi server diukur saat Apps Script berjalan. Total browser mencakup koneksi dan sesi Portal 5308.</p>
+      <p class="rpc-monitor-page" data-rpc-page>Waktu pemuatan halaman akan tampil di sini.</p>
+      <div class="rpc-monitor-list-head"><strong>Permintaan terbaru</strong><button type="button" data-rpc-clear>Hapus riwayat</button></div>
+      <ol class="rpc-monitor-list" data-rpc-list></ol>
+      <p class="rpc-monitor-foot">Maksimal 20 aktivitas terakhir. Payload dan token sesi tidak dicatat.</p>
+    </section>
+  </aside>
   <noscript>Aktifkan JavaScript untuk menggunakan SILEMBUR.</noscript>
 </body>
 </html>

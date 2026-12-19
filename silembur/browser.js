@@ -22,7 +22,6 @@ async function pagesRemoteTransport(request) {
   if (!pagesApiPattern.test(url || '')) {
     throw Object.assign(new Error('URL Apps Script SILEMBUR belum diisi.'),{code:'CONFIG_INCOMPLETE'});
   }
-  const started = performance.now();
   let result;
   try {
     result = await pagesSession.callApp(url,'silembur.rpc',{request});
@@ -31,8 +30,8 @@ async function pagesRemoteTransport(request) {
     if (['NETWORK','BAD_RESPONSE'].includes(error.code)) error.code = 'TRANSPORT';
     throw error;
   }
-  if (new URLSearchParams(location.search).get('waktu') === '1') {
-    console.info('[SILEMBUR]',request.action,'total ms',Math.round(performance.now()-started),'server ms',result?.serverMs ?? '—');
+  if (result?.requestId === request.requestId) {
+    ui.rpcBackendTimings.set(request.requestId,{serverMs:Number.isFinite(result.serverMs) ? result.serverMs : null,cacheHit:false});
   }
   if (result?.ok) return result.data;
   throw Object.assign(new Error(result?.error?.message || 'Respons API SILEMBUR tidak valid.'),
@@ -80,7 +79,7 @@ const affectedPageReads = {
 };
 
 function silemburPageCacheTtl(action) {
-  return Infinity;
+  return 60000;
 }
 
 function invalidatePageReads(action) {
@@ -180,7 +179,12 @@ async function pagesTransport(request) {
   if (pagesWritesPending) return pagesRemoteTransport(request);
   const key = pagesReadKey(token,request.action,request.payload);
   const existing = pagesReadCache.get(key);
-  if (existing?.until > now) return existing.promise;
+  if (existing?.until > now) {
+    if (typeof ui !== 'undefined' && typeof ui.rpcBackendTimings?.set === 'function') {
+      ui.rpcBackendTimings.set(request.requestId,{serverMs:null,cacheHit:true});
+    }
+    return existing.promise;
+  }
   const entry = {until:Infinity,action:request.action};
   entry.promise = pagesRemoteTransport(request).then(data => {
     entry.until = Date.now() + silemburPageCacheTtl(request.action);
