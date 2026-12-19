@@ -562,7 +562,7 @@ function shell(route) {
     <button class="drawer-scrim" type="button" tabindex="-1" aria-label="Tutup navigasi" hidden></button><div class="workspace"><header class="topbar">
     <button type="button" class="button quiet icon-button menu-trigger" aria-controls="sidebar" aria-expanded="false" aria-label="Buka navigasi">${icon('menu')}</button>
     <div class="breadcrumb"><span>SILEMBUR</span><span>${titles[route]}</span></div><div class="top-tools">
-    <button type="button" class="button quiet topbar-refresh" data-refresh-page>${icon('refresh')}<span>Muat ulang</span></button>
+    <button type="button" class="button quiet topbar-refresh" data-refresh-page>${icon('refresh')}<span>Refresh</span></button>
     <button type="button" class="profile button quiet" data-route="profile" aria-label="Buka profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
     <span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${roleTitle()}</small></span></button></div></header>
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
@@ -577,7 +577,7 @@ function shell(route) {
     button.disabled = true;
     button.innerHTML = `${icon('refresh')}<span>Memuat…</span>`;
     try {
-      if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache(ui.route,ui.params);
+      if (typeof clearSilemburPageCache === 'function') clearSilemburPageCache();
       await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
     } finally {
       button.disabled = false;
@@ -688,7 +688,7 @@ async function go(route, params = {}, options = {}) {
       root.removeAttribute('aria-busy');
       if (options.focusSelector) root.querySelector(options.focusSelector)?.focus({preventScroll:true});
       else if (!options.keepScroll) root.querySelector('h1')?.focus({preventScroll:true});
-      if (!document.hidden && typeof requestAnimationFrame === 'function') {
+      if (document.querySelector('#rpc-monitor') && !document.hidden && typeof requestAnimationFrame === 'function') {
         await new Promise(resolve => {
           let settled = false;
           const finish = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
@@ -1851,59 +1851,6 @@ function submissionListPayload(route,f) {
     ...(route === 'personal' ? {participant:true} : {})};
 }
 
-function prefetchSilemburRoute(route,id) {
-  if (!ui.identity || document.hidden || pagesWritesPending) return;
-  const session = pagesSession?.current();
-  if (!session?.accessToken || !(session.accessExpiresAt > Date.now()) || session.mustChangePassword) return;
-  if (!['dashboard',...roleRoutes[ui.identity.role]].includes(route)) return;
-  let action, payload;
-  if (['history','records','personal'].includes(route) && !id) {
-    action = 'submission.list';
-    payload = submissionListPayload(route,ui.filters.get(route) || {page:1,query:'',status:'',period:''});
-  } else if (id && ['history','records','personal','request'].includes(route)) {
-    action = 'submission.form';
-    payload = {submissionId:id};
-  } else if (route === 'request') {
-    action = 'master.employeeOptions';
-    payload = {};
-  } else if (route === 'dashboard') {
-    action = 'ui.bootstrap';
-    payload = dashboardPayload(ui.filters.get(route)?.period || boardMonth());
-  } else if (route === 'spkl') {
-    action = 'document.list';
-    payload = {type:'SPKL'};
-  } else if (route === 'report' || route === 'reportArchive') {
-    action = route === 'report' ? 'report.mine' : 'report.archiveList';
-    payload = {period:ui.filters.get(route)?.period || boardMonth()};
-  }
-  if (action) rpcCall(action,payload).catch(() => {});
-}
-
-let navPrepared;
-let navTimer;
-function prepareNavigation(event) {
-  if (event.pointerType === 'touch') return;
-  const target = event.target.closest('[data-route]');
-  if (!target || navPrepared === target) return;
-  clearTimeout(navTimer);
-  navPrepared = target;
-  navTimer = setTimeout(() => {
-    if (target.isConnected) prefetchSilemburRoute(target.dataset.route,target.dataset.id);
-  },160);
-}
-app.addEventListener('focusin',prepareNavigation);
-app.addEventListener('pointerover',prepareNavigation);
-app.addEventListener('pointerdown',event => {
-  if (event.pointerType !== 'touch') return;
-  const target = event.target.closest('[data-route]');
-  if (target) prefetchSilemburRoute(target.dataset.route,target.dataset.id);
-});
-app.addEventListener('pointerout',event => {
-  if (!navPrepared || !navPrepared.contains(event.target) ||
-      (event.relatedTarget?.nodeType && navPrepared.contains(event.relatedTarget))) return;
-  clearTimeout(navTimer);
-  navPrepared = null;
-});
 
 
 bootstrapPages();

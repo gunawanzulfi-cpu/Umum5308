@@ -42,18 +42,14 @@ const pagesReadCache = new Map();
 const cachedPageReads = new Set([
   'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.mine','report.archiveList','document.list','master.list','dashboard.get','budget.summary',
-  'calendar.list','payment.list','report.queue','audit.list'
-]);
-const navigationPageReads = new Set([
-  'ui.bootstrap','submission.list','master.employeeOptions','report.mine','report.archiveList','document.list'
+  'calendar.list','payment.list','report.queue','audit.list','profile.media'
 ]);
 const uncachedPageReads = new Set([
-  'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview','profile.media',
+  'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview',
   'document.preview','document.download','attachment.download','report.archiveFile','payment.preview'
 ]);
 let pagesWritesPending = 0;
-let pagesWarmup = null;
-let pagesReadToken = null;
+let pagesReadAccount = null;
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
 const affectedPageReads = {
   'submission.saveDraft':submissionReads,
@@ -78,122 +74,71 @@ const affectedPageReads = {
   'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get','calendar.list']
 };
 
-function silemburPageCacheTtl(action) {
-  return 60000;
-}
-
 function invalidatePageReads(action) {
   const affected = affectedPageReads[action];
-  if (pagesWarmup) for (const read of affected || navigationPageReads) pagesWarmup.invalidated.add(read);
   if (!affected) { pagesReadCache.clear(); return; }
   for (const [key,entry] of pagesReadCache) {
     if (affected.includes(entry.action)) pagesReadCache.delete(key);
   }
 }
 
-function pagesActiveReadToken() {
+function pagesActiveReadAccount() {
   const session = pagesSession?.current();
-  return session?.accessToken && session.accessExpiresAt > Date.now() && !session.mustChangePassword
-    ? session.accessToken : null;
+  if (!session?.accessToken || session.mustChangePassword || !session.profile?.username) return null;
+  // Access-token rotation is part of the same account's active Portal session.
+  return JSON.stringify([session.profile.username,session.profile.role ?? null]);
 }
 
-function observePageReadToken(token) {
-  if (pagesReadToken === token) return;
+function observePageReadAccount(account) {
+  if (pagesReadAccount === account) return;
   pagesReadCache.clear();
-  pagesReadToken = token;
+  pagesReadAccount = account;
 }
 
-function pagesReadKey(token, action, payload) {
+function pagesReadKey(account, action, payload) {
   const fields = Object.keys(payload).sort().map(field => [field,payload[field]]);
-  return JSON.stringify([token,action,fields]);
+  return JSON.stringify([account,action,fields]);
 }
 
-function rememberPageRead(key, entry) {
-  if (!pagesReadCache.has(key) && pagesReadCache.size >= 24) pagesReadCache.delete(pagesReadCache.keys().next().value);
-  pagesReadCache.set(key,entry);
-}
-
-function clearSilemburPageCache(route, params = {}) {
-  const routeReads = {
-    dashboard:['ui.bootstrap','dashboard.get','budget.summary'],
-    request:params.id ? ['submission.form','submission.get'] : ['master.employeeOptions'],
-    history:['submission.list','submission.get','submission.form'],
-    records:['submission.list','submission.get','submission.form'],
-    personal:['submission.list','submission.get','submission.form'],
-    verification:['submission.list','submission.get','submission.form'],
-    approval:['submission.list','submission.get','submission.form'],
-    decisions:['submission.list','submission.get','submission.form'],
-    calendar:['calendar.list'], budget:['budget.summary'],
-    payment:['payment.list'], spkl:['document.list'], attendance:['document.list'],
-    report:['report.mine'], reportArchive:['report.archiveList'], reportQueue:['report.queue'],
-    master:['master.list'], accounts:['master.list'], audit:['audit.list'],
-    profile:['profile.media']
-  }[route] || [];
-  for (const [key,entry] of pagesReadCache) {
-    if (routeReads.includes(entry.action)) pagesReadCache.delete(key);
-  }
-  if (pagesWarmup) for (const action of routeReads) pagesWarmup.invalidated.add(action);
-}
-
-async function warmSilemburPages() {
-  const token = pagesActiveReadToken();
-  if (!ui.identity || document.hidden || !token || pagesWritesPending || pagesWarmup) return;
-  observePageReadToken(token);
-  const scope = {invalidated:new Set()};
-  pagesWarmup = scope;
-  try {
-    const reads = await rpcCall('ui.navigation',{period:boardMonth()});
-    if (!Array.isArray(reads) || scope !== pagesWarmup || token !== pagesActiveReadToken() || pagesWritesPending) return;
-    const now = Date.now();
-    for (const {action,payload,data} of reads) {
-      if (!navigationPageReads.has(action) || scope.invalidated.has(action)) continue;
-      const key = pagesReadKey(token,action,payload);
-      if (pagesReadCache.get(key)?.until > now) continue;
-      rememberPageRead(key,{action,until:now+silemburPageCacheTtl(action),promise:Promise.resolve(data)});
-    }
-  } catch (_) {
-    // Older deployments and connection failures use the usual page requests.
-  } finally {
-    if (pagesWarmup === scope) pagesWarmup = null;
-  }
+function clearSilemburPageCache() {
+  pagesReadCache.clear();
+  if (typeof ui !== 'undefined') ui.initialDashboard = null;
 }
 
 async function pagesTransport(request) {
   if (!cachedPageReads.has(request.action)) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
-    // Mutations invalidate scoped reads. Unknown actions remain conservative.
+    // Confirmed writes invalidate the relevant stored reads.
     pagesWritesPending++;
-    invalidatePageReads(request.action);
-    try { return await pagesRemoteTransport(request); }
-    finally { pagesWritesPending--; invalidatePageReads(request.action); }
+    try {
+      const data = await pagesRemoteTransport(request);
+      invalidatePageReads(request.action);
+      return data;
+    } catch (error) {
+      // A disconnected request may have completed on the server.
+      if (['TRANSPORT','INTERNAL_ERROR'].includes(error.code)) invalidatePageReads(request.action);
+      throw error;
+    } finally { pagesWritesPending--; }
   }
 
-  const token = pagesActiveReadToken();
-  const now = Date.now();
-  if (!token) {
-    pagesReadCache.clear();
-    pagesReadToken = null;
-    return pagesRemoteTransport(request);
-  }
-  observePageReadToken(token);
+  const account = pagesActiveReadAccount();
+  observePageReadAccount(account);
+  if (!account) return pagesRemoteTransport(request);
   if (pagesWritesPending) return pagesRemoteTransport(request);
-  const key = pagesReadKey(token,request.action,request.payload);
+  const key = pagesReadKey(account,request.action,request.payload);
   const existing = pagesReadCache.get(key);
-  if (existing?.until > now) {
+  if (existing) {
     if (typeof ui !== 'undefined' && typeof ui.rpcBackendTimings?.set === 'function') {
       ui.rpcBackendTimings.set(request.requestId,{serverMs:null,cacheHit:true});
     }
     return existing.promise;
   }
-  const entry = {until:Infinity,action:request.action};
-  entry.promise = pagesRemoteTransport(request).then(data => {
-    entry.until = Date.now() + silemburPageCacheTtl(request.action);
-    return data;
-  },error => {
+  const entry = {action:request.action};
+  entry.promise = pagesRemoteTransport(request).catch(error => {
     if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);
     throw error;
   });
-  rememberPageRead(key,entry);
+  pagesReadCache.set(key,entry);
   return entry.promise;
 }
 
@@ -211,9 +156,8 @@ async function bootstrapPages() {
   }
   const pagesAccount = pagesSession.current()?.profile?.username;
   pagesSession.onChange(session => {
-    pagesReadCache.clear();
-    pagesWarmup = null;
-    if (!session || session.profile?.username !== pagesAccount) {
+    observePageReadAccount(pagesActiveReadAccount());
+    if (!session || session.mustChangePassword || session.profile?.username !== pagesAccount) {
       clearSession();
       location.replace(pagesPortalUrl);
     }
@@ -222,7 +166,6 @@ async function bootstrapPages() {
     ui.initialDashboard = await rpcCall('ui.bootstrap');
     ui.identity = ui.initialDashboard.identity;
     await go('dashboard');
-    setTimeout(warmSilemburPages,250);
   } catch (error) {
     clearSession();
     loginScreen(error.message,pagesPortalUrl);
