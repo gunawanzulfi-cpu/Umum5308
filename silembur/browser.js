@@ -55,6 +55,9 @@ const affectedPageReads = {
   'attachment.upload':reportReads,'document.generate':['document.list'],'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get']
 };
 let pagesReadAccount=null, pagesSessionMarker=null, pagesWritesPending=0, cacheDatabasePromise, cacheQueue=Promise.resolve();
+const pagesReadIndex=new Map(), dashboardRefreshes=new Map();
+const cacheMetaKey='silembur:v3:metadata';
+const diskKey=key=>'silembur:v3:entry:'+key;
 function pagesActiveReadAccount() {
   const session=pagesSession?.current();
   if (!session?.accessToken || session.mustChangePassword || !session.profile?.username) return null;
@@ -79,42 +82,87 @@ async function cacheStore(mode,work) {
   try {
     const db=await cacheDatabase();
     return await new Promise((resolve,reject)=>{
-      const tx=db.transaction('snapshots',mode), request=work(tx.objectStore('snapshots'));
+      const tx=db.transaction('snapshots',mode),request=work(tx.objectStore('snapshots'));
       tx.oncomplete=()=>resolve(request?.result);
       tx.onabort=tx.onerror=()=>reject(tx.error);
     });
   }catch (_) {return undefined;}
 }
-function persistPageReads() {
-  const account=pagesReadAccount,marker=pagesSessionMarker;
-  if (!account || !marker) return Promise.resolve();
-  const entries=[...pagesReadCache].filter(([,entry])=>entry.ready).map(([key,entry])=>[key,entry.action,entry.data]);
-  const value={release:2,marker,pending:pagesWritesPending>0,entries};
-  cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.put(value,account)));
+function pagesReadKey(account,action,payload) {
+  return JSON.stringify([account,action,Object.keys(payload).sort().map(key=>[key,payload[key]])]);
+}
+function makeMemoryEntry(action,data,stale=false) {
+  return {action,data,stale,ready:true,promise:Promise.resolve(data)};
+}
+function setPageEntry(key,action,data,stale=false) {
+  pagesReadIndex.set(key,{action,stale});
+  pagesReadCache.set(key,makeMemoryEntry(action,data,stale));
+}
+function erasePageEntry(key) {
+  pagesReadIndex.delete(key);pagesReadCache.delete(key);
+}
+// Store only changed entries. The metadata contains small keys and a write-in-progress
+// marker, so a large PDF is never serialized again when another menu is saved.
+function persistPageReads(changed=[],removed=[]) {
+  if (!pagesReadAccount || !pagesSessionMarker) return Promise.resolve();
+  const meta={release:3,account:pagesReadAccount,marker:pagesSessionMarker,pending:pagesWritesPending>0,index:[...pagesReadIndex]};
+  const values=changed.map(key=>[key,pagesReadCache.get(key)]).filter(([,entry])=>entry?.ready)
+    .map(([key,entry])=>[diskKey(key),entry.data]);
+  const deletes=removed.map(diskKey);
+  cacheQueue=cacheQueue.then(async()=>{
+    const saved=await cacheStore('readwrite',store=>{
+      for(const key of deletes)store.delete(key);
+      for(const [key,data] of values)store.put(data,key);
+      return store.put(meta,cacheMetaKey);
+    });
+    if(saved===undefined)await cacheStore('readwrite',store=>store.clear());
+  });
   return cacheQueue;
 }
 function clearSilemburPageCache() {
-  const account=pagesReadAccount;
-  pagesReadCache.clear();
+  pagesReadCache.clear();pagesReadIndex.clear();dashboardRefreshes.clear();
   if (typeof ui!=='undefined') ui.initialDashboard=null;
-  if (!account) return Promise.resolve();
-  cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.delete(account)));
+  cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.clear()));
   return cacheQueue;
+}
+async function loadDiskEntry(key) {
+  const info=pagesReadIndex.get(key);
+  if(!info)return null;
+  const data=await cacheStore('readonly',store=>store.get(diskKey(key)));
+  if(data===undefined || pagesReadIndex.get(key)!==info)return null;
+  const entry=makeMemoryEntry(info.action,data,info.stale);
+  pagesReadCache.set(key,entry);
+  return entry;
 }
 async function initializeSilemburPageCache() {
   try {for (const key of ['silembur:read-cache:v7','silembur:read-cache:v8','silembur:read-cache:v9','silembur:pdf-cache:v9']) sessionStorage.removeItem(key);}catch (_) { /* Old cache is optional. */ }
   pagesReadAccount=pagesActiveReadAccount();
   try {pagesSessionMarker=await sessionCacheMarker();}catch (_) {pagesSessionMarker=null;}
   if (!pagesReadAccount || !pagesSessionMarker) return;
-  const snapshot=await cacheStore('readonly',store=>store.get(pagesReadAccount));
-  if (snapshot?.release!==2 || snapshot?.marker!==pagesSessionMarker || snapshot?.pending || !Array.isArray(snapshot?.entries)) {
-    await cacheStore('readwrite',store=>store.clear()); return;
-  }
-  for (const [key,action,data] of snapshot.entries) {
-    if (cachedPageReads.has(action) && JSON.parse(key)[0]===pagesReadAccount) {
-      pagesReadCache.set(key,{action,data,ready:true,promise:Promise.resolve(data)});
+  let meta=await cacheStore('readonly',store=>store.get(cacheMetaKey));
+  if(!meta) {
+    // One-time migration of the previous combined snapshot. Keep immutable PDFs
+    // and menu data, but regenerate saved report previews with the current layout.
+    const legacy=await cacheStore('readonly',store=>store.get(pagesReadAccount));
+    if(legacy?.release===2&&legacy.marker===pagesSessionMarker&&!legacy.pending&&Array.isArray(legacy.entries)){
+      const entries=legacy.entries.filter(([key,action])=>cachedPageReads.has(action)&&action!=='report.previewPdf'&&JSON.parse(key)[0]===pagesReadAccount);
+      for(const [key,action] of entries)pagesReadIndex.set(key,{action,stale:false});
+      meta={release:3,account:pagesReadAccount,marker:pagesSessionMarker,pending:false,index:[...pagesReadIndex]};
+      await cacheStore('readwrite',store=>{
+        for(const [key,,data] of entries)store.put(data,diskKey(key));
+        store.delete(pagesReadAccount);return store.put(meta,cacheMetaKey);
+      });
     }
   }
+  if (meta?.release!==3 || meta.account!==pagesReadAccount || meta.marker!==pagesSessionMarker || meta.pending || !Array.isArray(meta.index)) {
+    pagesReadIndex.clear();await cacheStore('readwrite',store=>store.clear());return;
+  }
+  for (const [key,info] of meta.index) {
+    if(cachedPageReads.has(info.action)&&JSON.parse(key)[0]===pagesReadAccount)pagesReadIndex.set(key,info);
+  }
+  // A cold browser needs just one small dashboard entry. Load the other menus
+  // and document bytes on demand from their independent records.
+  await loadDiskEntry(pagesReadKey(pagesReadAccount,'ui.bootstrap',{}));
 }
 async function observePageReadAccount(account,session=pagesSession?.current()) {
   if (pagesReadAccount!==account) {
@@ -127,42 +175,93 @@ async function observePageReadAccount(account,session=pagesSession?.current()) {
   try {pagesSessionMarker=await sessionCacheMarker(session);}catch (_) {pagesSessionMarker=null;}
   if (previous!==pagesSessionMarker) await persistPageReads();
 }
-function pagesReadKey(account,action,payload) {
-  return JSON.stringify([account,action,Object.keys(payload).sort().map(key=>[key,payload[key]])]);
-}
-function invalidatePageReads(action,result) {
-  const affected=affectedPageReads[action];
-  if (!affected) {pagesReadCache.clear();return;}
-  for (const [key,entry] of pagesReadCache) {
-    if (!affected.includes(entry.action)) continue;
-    if (action==='report.save' && result?.reportId && ['ui.bootstrap','dashboard.get'].includes(entry.action) && entry.ready) {
-      const data=entry.data, dashboard=entry.action==='ui.bootstrap'?data.dashboard:data;
-      if (dashboard?.reportMonitor) {
-        dashboard.reportMonitor=dashboard.reportMonitor.map(row=>row.reportId===result.reportId?{...row,hasReport:result.rows.every(line=>!!line.outcome),hasPhoto:result.photos.length>0}:row);
-        dashboard.reportsDue=dashboard.reportMonitor.filter(row=>!row.hasReport||!row.hasPhoto).length;
-        pagesReadCache.set(key,{action:entry.action,data,ready:true,promise:Promise.resolve(data)});
-      } else pagesReadCache.delete(key);
-    } else if (entry.action==='report.list' && Array.isArray(entry.data) && result?.reportId) {
-      const data=entry.data.map(group=>group.reportId===result.reportId?result:group);
-      pagesReadCache.set(key,{action:entry.action,data,ready:true,promise:Promise.resolve(data)});
-    } else if (['report.photos','report.previewPdf'].includes(entry.action) && result?.reportId) {
-      const [, ,fields]=JSON.parse(key);
-      if (fields.some(([field,value])=>field==='approvalId' && value===result.approvalId) &&
-          fields.some(([field,value])=>field==='employeeId' && value===result.employeeId)) pagesReadCache.delete(key);
-    } else pagesReadCache.delete(key);
+function patchSubmissionItems(items,result,forDashboard=false,role=null) {
+  const row=result.submission;
+  if(!row)return null;
+  const list=items.filter(item=>item.submissionId!==row.submissionId);
+  if(!forDashboard||role==='PEGAWAI'||row.status!=='DRAFT') {
+    const {executionMonths,...dto}=row;
+    list.push(forDashboard?{...dto,months:executionMonths}:{...dto,executionMonths});
   }
+  return list.sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.submissionId).localeCompare(String(b.submissionId)));
+}
+async function invalidatePageReads(action,result) {
+  const affected=affectedPageReads[action],changed=[],removed=[];
+  const submissionChange=['submission.saveDraft','submission.sendDraft','submission.submit'].includes(action);
+  const reportChange=['report.save','report.send','report.return'].includes(action);
+  for(const [key,info] of [...pagesReadIndex]) {
+    if(affected&&!affected.includes(info.action))continue;
+    const isDashboard=info.action==='ui.bootstrap';
+    const canPatchSubmission=submissionChange&&result?.submission&&['submission.list','ui.bootstrap'].includes(info.action);
+    const canPatchReport=reportChange&&result?.reportId&&['report.list','ui.bootstrap'].includes(info.action);
+    if(['report.photos','report.previewPdf'].includes(info.action)&&result?.reportId) {
+      const fields=new Map(JSON.parse(key)[2]);
+      if(fields.get('approvalId')!==result.approvalId||fields.get('employeeId')!==result.employeeId)continue;
+    }
+    const patchable=isDashboard||canPatchSubmission||canPatchReport;
+    const entry=patchable?(pagesReadCache.get(key)?.ready?pagesReadCache.get(key):await loadDiskEntry(key)):null;
+    if(entry?.ready) {
+      let data=entry.data,stale=entry.stale,patched=false;
+      if(isDashboard&&data?.dashboard) {
+        const dashboard=data.dashboard;
+        if(canPatchSubmission&&dashboard.scope?.requests) {
+          dashboard.scope.requests=patchSubmissionItems(dashboard.scope.requests,result,true,data.identity?.role);
+          patched=true;
+        }
+        if(canPatchReport&&Array.isArray(dashboard.reportMonitor)) {
+          dashboard.reportMonitor=dashboard.reportMonitor.map(row=>row.reportId===result.reportId?{
+            ...row,hasReport:result.rows.every(line=>!!line.outcome),hasPhoto:result.photos.length>0,
+            sent:result.status==='SUBMITTED'}:row);
+          dashboard.reportsDue=dashboard.reportMonitor.filter(row=>!row.hasReport||!row.hasPhoto).length;
+          dashboard.reportCounts={submitted:dashboard.reportMonitor.filter(row=>row.sent).length,remaining:dashboard.reportMonitor.filter(row=>!row.sent).length};
+          // Final send/return may change money calculations. Show the cached
+          // dashboard immediately and refresh that dashboard once on entry.
+          stale=stale||action!=='report.save';
+          patched=true;
+        }
+        if(!patched)stale=true;
+        setPageEntry(key,info.action,data,stale);changed.push(key);continue;
+      }
+      if(canPatchSubmission&&info.action==='submission.list'&&Array.isArray(data?.items)) {
+        const items=patchSubmissionItems(data.items,result);
+        setPageEntry(key,info.action,{...data,items,total:items.length});changed.push(key);continue;
+      }
+      if(canPatchReport&&info.action==='report.list'&&Array.isArray(data)) {
+        setPageEntry(key,info.action,data.map(group=>group.reportId===result.reportId?result:group));changed.push(key);continue;
+      }
+    }
+    erasePageEntry(key);removed.push(key);
+  }
+  // Drop in-flight entries affected by a write as well; old read results may
+  // finish later but cannot overwrite the new cache.
+  for(const [key,entry] of pagesReadCache)if(!entry.ready&&(!affected||affected.includes(entry.action)))pagesReadCache.delete(key);
+  await persistPageReads(changed,removed);
 }
 function rememberReportPhotos(result,photos) {
   if (!result || !photos.length || !pagesReadAccount) return;
   const key=pagesReadKey(pagesReadAccount,'report.photos',{approvalId:result.approvalId,employeeId:result.employeeId,version:result.version});
   const data=result.photos.map(photo=>photos.find(item=>item.attachmentId===photo.attachmentId)).filter(Boolean);
   if (data.length!==result.photos.length) return;
-  pagesReadCache.set(key,{action:'report.photos',data,ready:true,promise:Promise.resolve(data)});
-  return persistPageReads();
+  setPageEntry(key,'report.photos',data);
+  return persistPageReads([key]);
 }
 function cachedReportPhotos(group) {
   const key=pagesReadKey(pagesReadAccount,'report.photos',{approvalId:group.approvalId,employeeId:group.employeeId,version:group.version});
   return pagesReadCache.get(key)?.data || [];
+}
+function refreshStaleDashboard(request,key,entry) {
+  if(dashboardRefreshes.has(key)||typeof ui==='undefined')return;
+  const account=pagesReadAccount;
+  const pending=new Promise(resolve=>setTimeout(resolve,0)).then(async()=>{
+    const data=await pagesRemoteTransport(request);
+    if(account!==pagesReadAccount||pagesReadCache.get(key)!==entry||pagesWritesPending)return;
+    setPageEntry(key,request.action,data);
+    await persistPageReads([key]);
+    if(ui.route==='dashboard'&&ui.identity&&!document.querySelector('dialog[open]')){
+      ui.initialDashboard=data;await go('dashboard',ui.params||{},{keepScroll:true,preserveContent:true});
+    }
+  }).catch(()=>{}).finally(()=>dashboardRefreshes.delete(key));
+  dashboardRefreshes.set(key,pending);
 }
 async function pagesTransport(request) {
   const account=pagesActiveReadAccount();
@@ -178,36 +277,49 @@ async function pagesTransport(request) {
       if (result?.pdf && result.archive?.attachmentId) {
         const key=pagesReadKey(account,'report.archiveFile',{attachmentId:result.archive.attachmentId});
         const data=result.pdf;
-        pagesReadCache.set(key,{action:'report.archiveFile',data,ready:true,promise:Promise.resolve(data)});
+        setPageEntry(key,'report.archiveFile',data);
+        await persistPageReads([key]);
         delete result.pdf;
       }
-      invalidatePageReads(request.action,result);
+      await invalidatePageReads(request.action,result);
       return result;
     }catch(error) {
-      if (['TRANSPORT','INTERNAL_ERROR','VERSION_CONFLICT'].includes(error.code)) invalidatePageReads(request.action);
+      if (['TRANSPORT','INTERNAL_ERROR','VERSION_CONFLICT'].includes(error.code)) await invalidatePageReads(request.action);
       throw error;
     }finally {pagesWritesPending--;await persistPageReads();}
   }
   if (!account || pagesWritesPending) return pagesRemoteTransport(request);
   const key=pagesReadKey(account,request.action,request.payload);
-  if (pagesReadCache.has(key)) return pagesReadCache.get(key).promise;
+  const existing=pagesReadCache.get(key);
+  if(existing){
+    if(existing.stale&&request.action==='ui.bootstrap')refreshStaleDashboard(request,key,existing);
+    return existing.promise;
+  }
   const entry={action:request.action};
-  entry.promise=pagesRemoteTransport(request).then(async data=>{
-    if (account!==pagesActiveReadAccount()) throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
-    if (pagesReadCache.get(key)===entry) {
-      entry.data=data;entry.ready=true;
-      if (request.action==='document.openPdf' && data.documentId) {
+  entry.promise=(async()=>{
+    const disk=await loadDiskEntry(key);
+    if(disk){
+      if(disk.stale&&request.action==='ui.bootstrap')refreshStaleDashboard(request,key,disk);
+      return disk.data;
+    }
+    const data=await pagesRemoteTransport(request);
+    if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
+    if(pagesReadCache.get(key)===entry){
+      setPageEntry(key,request.action,data);
+      const changed=[key];
+      if(request.action==='document.openPdf'&&data.documentId){
         const fileKey=pagesReadKey(account,'document.download',{documentId:data.documentId});
-        pagesReadCache.set(fileKey,{action:'document.download',data,ready:true,promise:Promise.resolve(data)});
-        if (data.generated) invalidatePageReads('document.generate');
+        setPageEntry(fileKey,'document.download',data);changed.push(fileKey);
+        if(data.generated)await invalidatePageReads('document.generate');
       }
-      await persistPageReads();
+      await persistPageReads(changed);
     }
     return data;
-  },error=>{if (pagesReadCache.get(key)===entry) pagesReadCache.delete(key);throw error;});
+  })().catch(error=>{if(pagesReadCache.get(key)===entry)pagesReadCache.delete(key);throw error;});
   pagesReadCache.set(key,entry);
   return entry.promise;
 }
+
 
 
 async function bootstrapPages() {

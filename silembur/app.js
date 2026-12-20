@@ -890,7 +890,9 @@ function enhanceVisualPanels(root) {
     for (const action of Array.from(header.children).filter(node => node.tagName !== 'H2')) controls.append(action);
     const collapse = document.createElement('button');
     collapse.type = 'button'; collapse.className = 'visual-panel-tool'; collapse.textContent = '−'; collapse.setAttribute('aria-label','Ciutkan '+title); collapse.setAttribute('aria-expanded','true');
+    let expandedDialog=null;
     collapse.addEventListener('click',() => {
+      if(expandedDialog?.open){expandedDialog.close();return;}
       body.hidden = !body.hidden;
       collapse.textContent = body.hidden ? '+' : '−';
       collapse.setAttribute('aria-expanded',String(!body.hidden));
@@ -904,17 +906,16 @@ function enhanceVisualPanels(root) {
       panel.before(marker);
       const dialog = document.createElement('dialog');
       dialog.className = 'visual-panel-dialog'; dialog.setAttribute('aria-label',title);
-      const close = document.createElement('button');
-      close.type = 'button'; close.className = 'button primary small visual-expand-close'; close.textContent = 'Tutup panel';
-      close.addEventListener('click',() => dialog.close());
-      dialog.append(panel,close); root.append(dialog);
-      expand.hidden = true;
+      expandedDialog=dialog;
+      dialog.append(panel); root.append(dialog);
+      expand.hidden=true;collapse.textContent='×';collapse.setAttribute('aria-label','Tutup '+title);collapse.removeAttribute('aria-expanded');
       dialog.addEventListener('click',event => { if (event.target === dialog) dialog.close(); });
       dialog.addEventListener('close',() => {
         if (marker.isConnected) marker.replaceWith(panel);
+        expandedDialog=null;collapse.textContent='−';collapse.setAttribute('aria-label','Ciutkan '+title);collapse.setAttribute('aria-expanded','true');
         expand.hidden = false; dialog.remove(); expand.focus();
       },{once:true});
-      dialog.showModal(); close.focus();
+      dialog.showModal(); collapse.focus();
     });
     controls.append(collapse,expand); header.append(controls);
   }
@@ -1907,7 +1908,7 @@ async function openReportGroupEditor(group,onSaved) {
     '<form class="stack" data-report-group-form><p class="visual-required-note"><span class="draft-required">*</span> Wajib diisi sebelum laporan dikirim.</p>'+
     group.rows.map(row=>'<section class="panel report-date-panel" data-report-line="'+esc(row.approvalDetailId)+'" data-approved-minutes="'+row.approvedMinutes+'"><div class="split"><strong>'+dateLabel(row.date)+'</strong><span class="muted">'+minutesText(row.approvedMinutes)+' disetujui</span></div><div class="field-grid report-times compact-report-times">'+
     field('Jam mulai WITA',input('start',row.start,'type="time" required step="60"'))+field('Jam selesai WITA',input('end',row.end,'type="time" required step="60"'))+'</div><small class="muted" data-duration-summary aria-live="polite"></small>'+field('Hasil pekerjaan aktual','<textarea name="outcome" rows="3" maxlength="4000" required>'+esc(row.outcome)+'</textarea><small data-outcome-count class="muted"></small>')+'</section>').join('')+
-    '<section class="panel report-date-panel"><strong>Tanda tangan PDF</strong><small class="muted">TTD diambil dari profil Portal saat PDF disiapkan.</small><div class="report-signature-toggles">'+
+    '<section class="panel report-date-panel"><strong>Tanda tangan PDF</strong><small class="muted">TTD diambil dari penyimpanan PERJADIN saat PDF disiapkan.</small><div class="report-signature-toggles">'+
     '<label class="report-signature-toggle"><input type="checkbox" name="employeeSignature" '+(group.signatures?.employee?'checked':'')+'><span aria-hidden="true"></span><strong>Sertakan TTD pegawai</strong></label>'+
     '<label class="report-signature-toggle"><input type="checkbox" name="headSignature" '+(group.signatures?.head?'checked':'')+'><span aria-hidden="true"></span><strong>Sertakan TTD Kepala BPS</strong></label></div></section>'+
     '<section class="panel report-date-panel"><strong>Dokumentasi <span class="draft-required">*</span></strong><p class="muted">Minimal 1 foto untuk pengiriman. Maksimal 350 KB per foto dan 6 MB total setelah kompresi. PDF memuat 4 foto per halaman.</p><p data-existing-photos>'+group.photos.length+' foto tersimpan</p><label class="field">Tambah foto<input name="photos" type="file" multiple accept="image/jpeg,image/png,image/webp"></label><div data-selected-photos class="report-photo-preview"></div></section>'+
