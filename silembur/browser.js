@@ -40,11 +40,11 @@ async function pagesRemoteTransport(request) {
 
 const pagesReadCache = new Map();
 const cachedPageReads = new Set(['ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
-  'report.list','report.photos','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
+  'report.list','report.photos','report.previewPdf','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
   'audit.list','profile.media','document.download','document.openPdf']);
 const uncachedPageReads = new Set(['ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
-const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos'];
+const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos','report.previewPdf'];
 const affectedPageReads = {
   'submission.saveDraft':submissionReads, 'submission.sendDraft':submissionReads,'submission.submit':submissionReads,
   'submission.adjust':[...submissionReads,'budget.summary','document.list','document.openPdf','document.download',...reportReads],
@@ -89,7 +89,7 @@ function persistPageReads() {
   const account=pagesReadAccount,marker=pagesSessionMarker;
   if (!account || !marker) return Promise.resolve();
   const entries=[...pagesReadCache].filter(([,entry])=>entry.ready).map(([key,entry])=>[key,entry.action,entry.data]);
-  const value={marker,pending:pagesWritesPending>0,entries};
+  const value={release:2,marker,pending:pagesWritesPending>0,entries};
   cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.put(value,account)));
   return cacheQueue;
 }
@@ -107,7 +107,7 @@ async function initializeSilemburPageCache() {
   try {pagesSessionMarker=await sessionCacheMarker();}catch (_) {pagesSessionMarker=null;}
   if (!pagesReadAccount || !pagesSessionMarker) return;
   const snapshot=await cacheStore('readonly',store=>store.get(pagesReadAccount));
-  if (snapshot?.marker!==pagesSessionMarker || snapshot?.pending || !Array.isArray(snapshot?.entries)) {
+  if (snapshot?.release!==2 || snapshot?.marker!==pagesSessionMarker || snapshot?.pending || !Array.isArray(snapshot?.entries)) {
     await cacheStore('readwrite',store=>store.clear()); return;
   }
   for (const [key,action,data] of snapshot.entries) {
@@ -145,9 +145,10 @@ function invalidatePageReads(action,result) {
     } else if (entry.action==='report.list' && Array.isArray(entry.data) && result?.reportId) {
       const data=entry.data.map(group=>group.reportId===result.reportId?result:group);
       pagesReadCache.set(key,{action:entry.action,data,ready:true,promise:Promise.resolve(data)});
-    } else if (entry.action==='report.photos' && result?.reportId) {
+    } else if (['report.photos','report.previewPdf'].includes(entry.action) && result?.reportId) {
       const [, ,fields]=JSON.parse(key);
-      if (fields.some(([field,value])=>field==='approvalId' && value===result.approvalId)) pagesReadCache.delete(key);
+      if (fields.some(([field,value])=>field==='approvalId' && value===result.approvalId) &&
+          fields.some(([field,value])=>field==='employeeId' && value===result.employeeId)) pagesReadCache.delete(key);
     } else pagesReadCache.delete(key);
   }
 }
@@ -166,6 +167,7 @@ function cachedReportPhotos(group) {
 async function pagesTransport(request) {
   const account=pagesActiveReadAccount();
   if (account!==pagesReadAccount) await observePageReadAccount(account);
+  if(request.action==='report.previewPdf' && request.payload.draft) return pagesRemoteTransport(request);
   if (!cachedPageReads.has(request.action)) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
     pagesWritesPending++;

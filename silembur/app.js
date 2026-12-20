@@ -137,6 +137,8 @@ function tablePlainText(value) {
     .replace(/\s+/g,' ').trim();
 }
 function tableColumnWidths(headers, rows) {
+  if(headers.join('|')==='Kegiatan|No. SPKL|Pegawai|Tanggal pelaksanaan|Dokumentasi|Status|Aksi')return [19,16,22,11,8,12,12];
+  if(headers.join('|')==='Pegawai|No. SPKL|Kegiatan|Laporan|Foto|Kirim')return [31,22,23,9,7,8];
   const weights = headers.map((header,index) => {
     const title = tablePlainText(header);
     if (/^(aksi|dokumen|berkas|pilih)$/i.test(title)) return 9;
@@ -171,7 +173,7 @@ function table(headers, rows, label, emptyText = 'Belum ada data', emptyDescript
   return `<div class="table-wrap" tabindex="0" role="region" aria-label="${esc(label)}" aria-describedby="${hintId}">
     <p class="muted" id="${hintId}">Urutkan dengan memilih judul kolom. Seret tepi judul untuk mengubah lebar kolom; geser tabel ke samping bila diperlukan.</p>
     <table data-enhanced-table data-table-key="${esc(tableKey)}">${cols}<thead><tr>${heading}</tr></thead>
-    <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    <tbody>${rows.map(row => `<tr>${row.map((cell,index) => `<td data-label="${esc(headers[index])}">${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 function tableDateValue(text) {
   const iso = text.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
@@ -856,8 +858,8 @@ function visualDashboard(data,position,f) {
   const route = personal ? 'history' : revised ? 'records' : ui.identity.role === 'ADMIN' ? 'verification' : 'approval';
   const stats = data.requestStats;
   const metric = value => value == null ? '—' : number.format(value);
-  const toolbar = `<form class="controls compact-period" data-filter>${monthField(f.period)}<button class="button" type="submit">Terapkan</button>${personal ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : routeButton(route,'Buka pengajuan','primary')}</form>`;
-  const head = heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL · '+monthContext(f.period),toolbar);
+  const toolbar = `<form class="controls compact-period" data-filter>${dashboardPeriodFields(data,f)}<button class="button" type="submit">Terapkan</button>${personal ? routeButton('request',icon('plus')+' Pengajuan baru','primary') : routeButton(route,'Buka pengajuan','primary')}</form>`;
+  const head = heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL · '+dashboardPeriodLabel(f),toolbar);
   const kpis = [visualMetric('Pengajuan',metric(stats?.total),'file','total'),visualMetric('Menunggu keputusan',metric(data.pending),'clock','waiting'),visualMetric('Disetujui',metric(stats?.approved),'check','approved'),visualMetric('Belum terkirim',metric(data.reportCounts?.remaining ?? data.reportsDue),'file','report','laporan SPKL'),visualMetric('Laporan terkirim',metric(data.reportCounts?.submitted),'check','done','laporan SPKL')].join('');
   const items = data.recent ?? data.queue;
   const register = section('Register pengajuan',visualRegister(items,route),routeButton(route,'Lihat semua','small quiet'));
@@ -868,10 +870,10 @@ function visualDashboard(data,position,f) {
   } else {
     const ready = position && !position.error;
     const figures = ready ? `<div class="visual-budget-values"><div><small>Pagu tahunan</small><strong>${amount(position.paguGross)}</strong></div><div><small>Total disetujui</small><strong>${amount(position.committedGross)}</strong></div><div><small>Sisa pagu</small><strong>${amount(position.remaining)}</strong></div></div>${budgetBar(position)}` : position?.scheduled ? `<p class="muted">Pagu TA ${esc(position.scheduled.year)} mulai berlaku ${dateLabel(position.scheduled.date)} WITA.</p>` : errorHtml(position?.error || {});
-    const actions = revised ? revisedDashboardActions(ui.identity.role,f.period) : routeButton('budget','Detail anggaran','small');
+    const actions = revised ? revisedDashboardActions(ui.identity.role,f.year&&f.month?f.year+'-'+f.month:'') : routeButton('budget','Detail anggaran','small');
     budget = section('Posisi pagu satker',figures+actions);
   }
-  const year = f.period.slice(0,4);
+  const year = f.year || 'Semua tahun';
   const chart = section('Lembur per bulan',visualMonthlySwitcher(data,year));
   return {html:head+`<div class="visual-dashboard compact-dashboard"><div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid"><div class="visual-dashboard-main">${register}${reportMonitorPanel(data.reportMonitor)}</div><div class="visual-dashboard-side">${chart}${task}${budget}${section('SPKL',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>Surat perintah kerja lembur</strong><small>Dokumen persetujuan yang tersedia.</small></div>${routeButton('spkl','Arsip','small')}</div>`)}</div></div></div>`,bind(root) { bindFilter(root,'dashboard'); bindVisualRegister(root,items,route); bindVisualMonthly(root,data,year); }};
 }
@@ -980,19 +982,14 @@ function trendChart(entries) {
   return `<div class="trend-rows">${entries.map(row => `<div><time datetime="${esc(row.date)}">${dateLabel(row.date)}</time>
     <div class="progress" aria-hidden="true"><span style="width:${row.gross / peak * 100}%"></span></div><strong>${amount(row.gross)}</strong></div>`).join('')}</div>`;
 }
-async function dashboardPage() {
-  const f = filters('dashboard',{period:boardMonth()});
-  const state = ui.initialDashboard?.dashboard?.period === f.period ? ui.initialDashboard :
-    await rpcCall('ui.bootstrap',dashboardPayload(f.period));
-  ui.initialDashboard = null;
-  ui.identity = state.identity;
-  ui.budgetEditor = state.budgetEditor;
-  const {dashboard:data,position} = state;
-  return visualDashboard(data,position,f);
-}
-
-
-async function listPage(route, params) {
+async function dashboardPage(){
+    const f=filters('dashboard',{month:'',year:''});
+    const state=ui.initialDashboard || await rpcCall('ui.bootstrap');
+    ui.initialDashboard=null;ui.identity=state.identity;ui.budgetEditor=state.budgetEditor;
+    const data=dashboardFilteredData(state.dashboard,f);
+    return visualDashboard(data,state.position,f);
+  }
+  async function listPage(route, params) {
   if (params.id) return requestDetailPage(route, params.id);
   const defaults = {status:({approval:'KPA_REVIEW', verification:'SUBMITTED'})[route] ?? '', query:'', period:'', page:1};
   const f = filters(route, defaults);
@@ -1550,7 +1547,7 @@ function detailPanels(record,names) {
   return parts.join('');
 }
 function revisedDashboardActions(role, period) {
-  return '<div class="controls position-actions">' + exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai') +
+  return '<div class="controls position-actions">' + (period?exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai'):'<button class="button small" disabled title="Pilih bulan dan tahun">Unduh Rekap Pegawai</button>') +
     (role === 'ADMIN' ? '<button type="button" class="button primary small" data-update-budget>Update Pagu Lembur</button>' +
       routeButton('master','Pengaturan','small') : '') + routeButton('audit','Audit','small') + '</div>';
 }
@@ -1836,10 +1833,14 @@ async function reportGroupPhotos(group) {
   return rpcCall('report.photos',{approvalId:group.approvalId,employeeId:group.employeeId,version:group.version});
 }
 async function reportGroupPreview(group,rows=group.rows,photos=null) {
+  if (photos===null && (group.signatures?.employee || group.signatures?.head)) {
+    return rpcCall('report.previewPdf',{...reportGroupPayload(group),version:group.version});
+  }
   const engine=await loadSharedPdfEngine();
   const layout=engine.reportLayout(rows,group.dates[0].slice(0,7),true);
   layout.photos=photos ?? await reportGroupPhotos(group);
   layout.date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Makassar',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  layout.draft=true;
   const name=(group.employee||'Pegawai').replace(/[^\p{L}\p{N}-]+/gu,'_');
   return {base64:engine.base64(engine.render('LAPORAN_INDIVIDU',layout)),mimeType:'application/pdf',
     name:'Laporan_Lembur_'+name+'_'+(group.number||group.reportId).replace(/[^\d\p{L}-]+/gu,'_')+'.pdf',title:'Pratinjau laporan lembur'};
@@ -1881,16 +1882,18 @@ function reportIconButton(action,label,path,disabled=false) {
   return '<button class="button small report-icon-action" type="button" data-report-action="'+action+'" title="'+esc(label)+'" aria-label="'+esc(label)+'" '+(disabled?'disabled':'')+'><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg></button>';
 }
 function reportGroupTable(groups) {
-  return table(['Kegiatan / No. SPKL','Pegawai','Tanggal pelaksanaan','Dokumentasi','Status','Aksi'],groups.map(group=>{
+  return table(['Kegiatan','No. SPKL','Pegawai','Tanggal pelaksanaan','Dokumentasi','Status','Aksi'],groups.map(group=>{
     const submitted=group.status==='SUBMITTED',canEdit=!submitted,admin=ui.identity.role==='ADMIN';
     const ready=group.photos.length>0 && group.rows.every(row=>row.actualMinutes!=null && reportWordCountUi(row.outcome)>=10 &&
       Date.parse(row.date+'T'+row.end+':00+08:00')<=Date.now());
     const send=admin && submitted ? reportIconButton('return','Kembalikan laporan','M9 10H4V5m0 5 4-4a8 8 0 1 1 0 12') :
       reportIconButton('send','Kirim laporan','m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13',submitted||!ready);
     const edit=reportIconButton('edit',group.status==='INCOMPLETE'?'Buat laporan':'Edit laporan','m15 5 4 4M4 20l4-1 12-12-4-4L4 15z',!canEdit);
-    const view=reportIconButton('view','Lihat PDF laporan','M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6',!submitted||!group.archive);
-    return ['<strong>'+esc(group.title)+'</strong><small class="table-sub">'+esc(group.number||'SPKL')+'</small>',esc(group.employee),
-      group.dates.map(dateLabel).map(esc).join('<br>'),group.photos.length?esc(group.photos.length)+' foto':'<span class="muted">Belum ada</span>',badge(group.status),
+    const canView=Boolean(group.archive)||group.rows.some(row=>row.actualMinutes!=null&&row.outcome);
+    const view=reportIconButton('view','Lihat PDF laporan','M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6',!canView);
+    const status='<span class="status report-group-status report-status-'+esc(group.status.toLowerCase())+'">'+esc(statusNames[group.status]||group.status)+'</span>';
+    return ['<strong>'+esc(group.title)+'</strong>',esc(group.number||'—'),esc(group.employee),
+      group.dates.map(dateLabel).map(esc).join('<br>'),group.photos.length?esc(group.photos.length)+' foto':'<span class="muted">Belum ada</span>',status,
       '<div class="controls report-actions" data-report-group="'+esc(group.reportId)+'">'+send+edit+view+'</div>'];
   }),'Laporan per SPKL','Belum ada laporan sesuai filter.');
 }
@@ -1904,7 +1907,10 @@ async function openReportGroupEditor(group,onSaved) {
     '<form class="stack" data-report-group-form><p class="visual-required-note"><span class="draft-required">*</span> Wajib diisi sebelum laporan dikirim.</p>'+
     group.rows.map(row=>'<section class="panel report-date-panel" data-report-line="'+esc(row.approvalDetailId)+'" data-approved-minutes="'+row.approvedMinutes+'"><div class="split"><strong>'+dateLabel(row.date)+'</strong><span class="muted">'+minutesText(row.approvedMinutes)+' disetujui</span></div><div class="field-grid report-times compact-report-times">'+
     field('Jam mulai WITA',input('start',row.start,'type="time" required step="60"'))+field('Jam selesai WITA',input('end',row.end,'type="time" required step="60"'))+'</div><small class="muted" data-duration-summary aria-live="polite"></small>'+field('Hasil pekerjaan aktual','<textarea name="outcome" rows="3" maxlength="4000" required>'+esc(row.outcome)+'</textarea><small data-outcome-count class="muted"></small>')+'</section>').join('')+
-    '<section class="panel report-date-panel"><strong>Dokumentasi <span class="draft-required">*</span></strong><p class="muted">Minimal 1 foto. Maksimal 350 KB per foto dan 6 MB total setelah kompresi. PDF memuat 4 foto per halaman.</p><p data-existing-photos>'+group.photos.length+' foto tersimpan</p><label class="field">Tambah foto<input name="photos" type="file" multiple accept="image/jpeg,image/png,image/webp"></label><div data-selected-photos class="report-photo-preview"></div></section>'+
+    '<section class="panel report-date-panel"><strong>Tanda tangan PDF</strong><small class="muted">TTD diambil dari profil Portal saat PDF disiapkan.</small><div class="report-signature-toggles">'+
+    '<label class="report-signature-toggle"><input type="checkbox" name="employeeSignature" '+(group.signatures?.employee?'checked':'')+'><span aria-hidden="true"></span><strong>Sertakan TTD pegawai</strong></label>'+
+    '<label class="report-signature-toggle"><input type="checkbox" name="headSignature" '+(group.signatures?.head?'checked':'')+'><span aria-hidden="true"></span><strong>Sertakan TTD Kepala BPS</strong></label></div></section>'+
+    '<section class="panel report-date-panel"><strong>Dokumentasi <span class="draft-required">*</span></strong><p class="muted">Minimal 1 foto untuk pengiriman. Maksimal 350 KB per foto dan 6 MB total setelah kompresi. PDF memuat 4 foto per halaman.</p><p data-existing-photos>'+group.photos.length+' foto tersimpan</p><label class="field">Tambah foto<input name="photos" type="file" multiple accept="image/jpeg,image/png,image/webp"></label><div data-selected-photos class="report-photo-preview"></div></section>'+
     '<div data-feedback tabindex="-1"></div><div class="controls"><button type="button" class="button" data-report-preview>'+icon('file')+' Pratinjau PDF</button><button class="button primary" type="submit">Simpan laporan</button></div></form>';
   document.body.append(dialog);
   const guard=guardModal(dialog);
@@ -1915,6 +1921,7 @@ async function openReportGroupEditor(group,onSaved) {
   const getRows=()=>[...form.querySelectorAll('[data-report-line]')].map(row=>({
     approvalDetailId:row.dataset.reportLine,start:row.querySelector('[name=start]').value,end:row.querySelector('[name=end]').value,outcome:row.querySelector('[name=outcome]').value
   }));
+  const getSignatures=()=>({employee:form.elements.employeeSignature.checked,head:form.elements.headSignature.checked});
   function validateRows(){
     for (const line of form.querySelectorAll('[data-report-line]')) {
       const outcome=line.querySelector('[name=outcome]'), start=line.querySelector('[name=start]'),end=line.querySelector('[name=end]');
@@ -1965,6 +1972,12 @@ async function openReportGroupEditor(group,onSaved) {
       return {...row,...value,actualMinutes:reportRoundedMinutes(value.start,value.end)};
     });
     openA4PdfViewer(event.currentTarget,async()=>{
+      const signatures=getSignatures();
+      if(signatures.employee||signatures.head) {
+        if(!guard.isDirty())return reportGroupPreview(group);
+        return rpcCall('report.previewPdf',{...reportGroupPayload(group),version:group.version,draft:{rows:inputRows,signatures,
+          photos:pendingPhotos.map(({name,base64})=>({name,base64})),removedPhotoIds:[...removedPhotos]}});
+      }
       const photos=[...(await reportGroupPhotos(group)).filter(photo=>!removedPhotos.has(photo.attachmentId)),...pendingPhotos];
       return reportGroupPreview(group,rows,photos);
     });
@@ -1973,12 +1986,9 @@ async function openReportGroupEditor(group,onSaved) {
     event.preventDefault();if(compressing)return;
     validateRows();if(!form.reportValidity())return;
     if (!guard.isDirty()) {dialog.close();return;}
-    if(group.photos.length-removedPhotos.size+pendingPhotos.length<1){
-      form.querySelector('[data-feedback]').innerHTML='<p class="callout">Tambahkan minimal satu foto dokumentasi.</p>';return;
-    }
     whileBusy(form,async()=>{
       const previous=cachedReportPhotos(group);
-      const payload={...reportGroupPayload(group),rows:getRows(),photos:pendingPhotos.map(({name,base64})=>({name,base64})),removedPhotoIds:[...removedPhotos]};
+      const payload={...reportGroupPayload(group),rows:getRows(),photos:pendingPhotos.map(({name,base64})=>({name,base64})),removedPhotoIds:[...removedPhotos],signatures:getSignatures()};
       const updated=await rpcCall('report.save',payload,group.version);
       const added=updated.photos.filter(photo=>!group.photos.some(old=>old.attachmentId===photo.attachmentId));
       await rememberReportPhotos(updated,[...previous,...added.map((photo,index)=>({...photo,base64:pendingPhotos[index]?.base64})).filter(photo=>photo.base64)]);
@@ -2006,7 +2016,9 @@ async function reportPage() {
         const button=event.target.closest('[data-report-action]');if(!button||button.disabled)return;
         const group=groups.find(item=>item.reportId===button.closest('[data-report-group]').dataset.reportGroup);
         if (button.dataset.reportAction==='edit') {openReportGroupEditor(group,refresh);return;}
-        if (button.dataset.reportAction==='view') {openA4PdfViewer(button,async()=>({...await rpcCall('report.archiveFile',{attachmentId:group.archive.attachmentId}),title:'Laporan kegiatan lembur'}));return;}
+        if (button.dataset.reportAction==='view') {
+          openA4PdfViewer(button,()=>group.archive?rpcCall('report.archiveFile',{attachmentId:group.archive.attachmentId}).then(file=>({...file,title:'Laporan kegiatan lembur'})):reportGroupPreview(group));return;
+        }
         const returning=button.dataset.reportAction==='return';
         if (!await confirmation(returning?'Kembalikan laporan?':'Kirim laporan?',returning?'Laporan '+group.employee+' dapat diedit kembali.':'PDF final atas nama '+group.employee+' akan diarsipkan. Pastikan seluruh tanggal dan dokumentasi sudah lengkap.',returning?'Kembalikan':'Kirim'))return;
         button.disabled=true;
@@ -2020,8 +2032,37 @@ async function reportArchivePage(){return reportPage();}
 function reportMonitorPanel(rows) {
   if (!Array.isArray(rows)) return '';
   const check=(value)=>value?'<span class="report-monitor-check" aria-label="Lengkap">'+icon('check',16)+'</span>':'<span class="report-monitor-missing" aria-label="Belum lengkap">'+icon('x',16)+'</span>';
-  return section('Monitoring laporan dan dokumentasi',table(['Pegawai','Kegiatan','Laporan','Foto','Kirim'],
-    rows.map(row=>[esc(row.employee),esc(row.title),check(row.hasReport),check(row.hasPhoto),check(row.sent)]),'Monitoring SPKL','Belum ada SPKL pada bulan ini.'));
+  return section('Monitoring laporan dan dokumentasi',table(['Pegawai','No. SPKL','Kegiatan','Laporan','Foto','Kirim'],
+    rows.map(row=>[esc(row.employee),esc(row.number||'—'),esc(row.title),check(row.hasReport),check(row.hasPhoto),check(row.sent)]),'Monitoring SPKL','Belum ada pengajuan disetujui pada periode ini.'));
+}
+
+const dashboardMonths=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+function dashboardPeriodMatches(date,f){return (!f.year||date.slice(0,4)===f.year)&&(!f.month||date.slice(5,7)===f.month);}
+function dashboardPeriodFields(data,f){
+  const dates=[...(data.scope?.requests||[]).flatMap(row=>row.months),...(data.scope?.approved||[]).map(row=>row.date),
+    ...(data.reportMonitor||[]).flatMap(row=>row.dates||[])];
+  const years=[...new Set([String(ui.identity.fiscalYear),...dates.map(date=>date.slice(0,4))])].sort().reverse();
+  return field('Bulan pelaksanaan','<select name="month">'+option('','Semua bulan',f.month)+dashboardMonths.map((name,index)=>option(String(index+1).padStart(2,'0'),name,f.month)).join('')+'</select>')+
+    field('Tahun','<select name="year">'+option('','Semua tahun',f.year)+years.map(year=>option(year,year,f.year)).join('')+'</select>');
+}
+function dashboardPeriodLabel(f){return (f.month?dashboardMonths[Number(f.month)-1]:'Semua bulan')+' · '+(f.year||'Semua tahun');}
+function dashboardFilteredData(data,f){
+  if (!data.scope) return data;
+  const requests=data.scope.requests.filter(row=>row.months.some(date=>dashboardPeriodMatches(date,f)));
+  const pendingStatuses=['SUBMITTED','ADMIN_REVIEW','KPA_REVIEW'];
+  const reportMonitor=data.reportMonitor.filter(row=>row.dates.some(date=>dashboardPeriodMatches(date,f)));
+  const approved=data.scope.approved.filter(row=>dashboardPeriodMatches(row.date,f));
+  const employees=Array.from({length:12},()=>new Set()),activities=Array.from({length:12},()=>new Set());
+  for(const row of approved){const month=Number(row.date.slice(5,7))-1;employees[month].add(row.employeeId);activities[month].add(row.submissionId);}
+  const pending=requests.filter(row=>pendingStatuses.includes(row.status));
+  const approvedCount=requests.filter(row=>['APPROVED','PARTIALLY_APPROVED'].includes(row.status)).length;
+  const rejected=requests.filter(row=>row.status==='REJECTED').length;
+  const requestStats={total:requests.length,pending:pending.length,approved:approvedCount,rejected,other:requests.length-pending.length-approvedCount-rejected};
+  return {...data,requestStats,pending:pending.length,recent:requests.slice(0,10),queue:(ui.identity.role==='PEGAWAI'?requests:pending).slice(0,8),
+    approvedMinutes:approved.reduce((sum,row)=>sum+row.minutes,0),net:ui.identity.role==='PEGAWAI'&&approved.every(row=>row.net!=null)?approved.reduce((sum,row)=>sum+row.net,0):null,
+    reportMonitor,reportsDue:reportMonitor.filter(row=>!row.hasReport||!row.hasPhoto).length,
+    reportCounts:{submitted:reportMonitor.filter(row=>row.sent).length,remaining:reportMonitor.filter(row=>!row.sent).length},
+    monthlyEmployeeCounts:employees.map(set=>set.size),monthlyActivityCounts:activities.map(set=>set.size)};
 }
 
 function navigationActiveRoute(route) {
