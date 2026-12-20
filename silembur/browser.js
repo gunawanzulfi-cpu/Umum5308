@@ -42,14 +42,14 @@ const pagesReadCache = new Map();
 const cachedPageReads = new Set([
   'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.mine','report.archiveList','document.list','master.list','dashboard.get','budget.summary',
-  'calendar.list','payment.list','report.queue','audit.list','profile.media','document.download'
+  'calendar.list','payment.list','report.queue','audit.list','profile.media','document.download','document.openPdf','report.archiveFile'
 ]);
 const uncachedPageReads = new Set([
   'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview',
-  'document.preview','attachment.download','report.archiveFile','payment.preview'
+  'document.preview','attachment.download','payment.preview'
 ]);
-const pageCacheStorageKey = 'silembur:read-cache:v7';
-const memoryOnlyReads = new Set(['profile.media','document.download']);
+const pageCacheStorageKey = 'silembur:read-cache:v8';
+const memoryOnlyReads = new Set(['profile.media','document.download','document.openPdf','report.archiveFile']);
 let pagesWritesPending = 0;
 let pagesReadAccount = null;
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
@@ -57,14 +57,14 @@ const affectedPageReads = {
   'submission.saveDraft':submissionReads,
   'submission.sendDraft':submissionReads,
   'submission.submit':submissionReads,
-  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
-  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
+  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
   'review.start':submissionReads,
   'review.returnForRevision':submissionReads,
-  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
-  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
-  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
-  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','report.mine','report.archiveList'],
+  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
+  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
+  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
+  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
   'budget.update':['ui.bootstrap','dashboard.get','budget.summary'],
   'report.save':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
   'report.send':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
@@ -80,7 +80,7 @@ function invalidatePageReads(action) {
   const affected = affectedPageReads[action];
   if (!affected) { pagesReadCache.clear(); return; }
   for (const [key,entry] of pagesReadCache) {
-    if (affected.includes(entry.action)) pagesReadCache.delete(key);
+    if (affected.includes(entry.action) || (entry.action === 'document.openPdf' && /^(report\.|attachment\.)/.test(action) && entry.documentType === 'LAPORAN_INDIVIDU')) pagesReadCache.delete(key);
   }
 }
 
@@ -99,6 +99,7 @@ function persistPageReads() {
 }
 
 function initializeSilemburPageCache() {
+  try { sessionStorage.removeItem('silembur:read-cache:v7'); } catch (_) { /* Storage is optional. */ }
   pagesReadAccount = pagesActiveReadAccount();
   pagesReadCache.clear();
   // A new navigation from Portal must fetch current data. Only a reload restores this tab's snapshot.
@@ -171,11 +172,19 @@ async function pagesTransport(request) {
     }
     return existing.promise;
   }
-  const entry = {action:request.action};
+  const entry = {action:request.action,documentType:request.payload.type};
   entry.promise = pagesRemoteTransport(request).then(data => {
     if (pagesReadCache.get(key) === entry) {
       entry.data = data;
       entry.ready = true;
+      if (request.action === 'document.openPdf' && data.documentId) {
+        const downloadKey = pagesReadKey(account,'document.download',{documentId:data.documentId});
+        pagesReadCache.set(downloadKey,{action:'document.download',data,ready:true,promise:Promise.resolve(data)});
+        if (data.generated) {
+          invalidatePageReads('document.generate');
+          persistPageReads();
+        }
+      }
       if (!memoryOnlyReads.has(entry.action)) persistPageReads();
     }
     return data;

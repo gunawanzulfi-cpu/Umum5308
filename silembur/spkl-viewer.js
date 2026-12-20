@@ -17,13 +17,14 @@ window.addEventListener('message',event => {
   if (event.data?.type === 'silembur-spkl-error') {fail(event.data.message || 'Gagal memuat PDF.');return;}
   if (event.data?.type !== 'silembur-spkl-file' || pdfUrl) return;
   try {
-    const {base64,mimeType,name} = event.data.file;
+    const {base64,mimeType,name,title} = event.data.file;
     if (mimeType !== 'application/pdf' || typeof name !== 'string') throw new Error();
     const bytes = Uint8Array.from(atob(base64),character => character.charCodeAt(0));
     if (![37,80,68,70,45].every((byte,index) => bytes[index] === byte)) throw new Error();
     pdfUrl = URL.createObjectURL(new Blob([bytes],{type:mimeType}));
     document.querySelector('#filename').textContent = name;
     document.title = name;
+    document.querySelector('#document-title').textContent = title || 'Dokumen Lembur';
     download.href = pdfUrl;
     download.download = name;
     openPdf.href = pdfUrl;

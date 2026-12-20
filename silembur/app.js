@@ -1084,7 +1084,7 @@ function exportButton(query,label='Pratinjau',style='small') {
 }
 
 function spklViewButton(row,label='Lihat SPKL') {
-  if (!row.documentId && ui.identity.role === 'KPA') return '<span class="muted">PDF belum tersedia</span>';
+  if (!row.documentId && ui.identity.role === 'KPA' && !row.number) return '<span class="muted">PDF belum tersedia</span>';
   const {approvalId,documentId,number,date,title,decisionVersion} = row;
   return `<button type="button" class="button small" data-spkl="${esc(JSON.stringify({approvalId,documentId,number,date,title,decisionVersion}))}">${esc(label)}</button>`;
 }
@@ -1104,17 +1104,19 @@ function spklFilename(row, identity) {
 }
 
 async function loadSpklPdf(row) {
-  if (!row.documentId) {
-    if (ui.identity.role === 'KPA' || !ui.identity.documentsEnabled) throw new Error('PDF belum tersedia. Hubungi Admin.');
-    const query = {type:'SPKL',approvalId:row.approvalId};
-    const preview = await rpcCall('document.preview',query);
-    if (!preview.rows?.length) throw new Error('Rincian SPKL belum tersedia.');
-    const artifact = await rpcCall('document.generate',{query,format:'PDF',datasetId:preview.datasetId});
-    row.documentId = artifact.documentId;
-  }
-  const file = await rpcCall('document.download',{documentId:row.documentId});
+  const file = row.documentId
+    ? await rpcCall('document.download',{documentId:row.documentId})
+    : await rpcCall('document.openPdf',{type:'SPKL',approvalId:row.approvalId});
   if (file.mimeType !== 'application/pdf' || !file.base64) throw new Error('Berkas PDF tidak valid.');
-  return {base64:file.base64,mimeType:file.mimeType,name:spklFilename(row,ui.identity)};
+  row.documentId = file.documentId || row.documentId;
+  return {...file,name:spklFilename(row,ui.identity),title:'Surat Perintah Kerja Lembur'};
+}
+
+async function loadReportPdf(query) {
+  const file = await rpcCall('document.openPdf',query);
+  if (file.mimeType !== 'application/pdf' || !file.base64) throw new Error('Berkas PDF tidak valid.');
+  const name = (ui.identity.name || 'Pegawai').replace(/[^\p{L}\p{N}-]+/gu,'_');
+  return {...file,name:'Laporan_Lembur_'+name+'_'+query.period+'.pdf',title:'Laporan Kegiatan Lembur'};
 }
 
 function waitForSpklViewer(viewer) {
@@ -1129,21 +1131,25 @@ function waitForSpklViewer(viewer) {
 }
 
 async function openSpklPdf(button) {
-  if (button.disabled) return;
   const row = JSON.parse(button.dataset.spkl);
+  await openA4PdfViewer(button,() => loadSpklPdf(row));
+  if (button.isConnected) button.dataset.spkl = JSON.stringify(row);
+}
+
+async function openA4PdfViewer(button,load) {
+  if (button.disabled) return;
   const viewer = window.open(new URL('spkl-viewer.html',location.href).href,'_blank');
-  if (!viewer) {showNotice('Izinkan pembukaan tab baru untuk melihat SPKL.');return;}
+  if (!viewer) {showNotice('Izinkan pembukaan tab baru untuk melihat PDF.');return;}
   button.disabled = true;
   const ready = waitForSpklViewer(viewer);
   try {
-    const [,file] = await Promise.all([ready,loadSpklPdf(row)]);
+    const [,file] = await Promise.all([ready,load()]);
     if (!viewer.closed) viewer.postMessage({type:'silembur-spkl-file',file},location.origin);
   } catch (error) {
     const connected = await ready.then(() => true,() => false);
     if (connected && !viewer.closed) viewer.postMessage({type:'silembur-spkl-error',message:error.message || 'Gagal memuat PDF.'},location.origin);
     else showNotice(error.message || 'Gagal memuat PDF.');
   } finally {
-    if (button.isConnected) button.dataset.spkl = JSON.stringify(row);
     button.disabled = false;
   }
 }
@@ -1321,7 +1327,11 @@ app.addEventListener('click',event => {
   const action = event.target.closest('[data-spkl],[data-export],[data-download],[data-attachment]');
   if (!action) return;
   if (action.dataset.spkl) openSpklPdf(action);
-  else if (action.dataset.export) openDocPreview(JSON.parse(action.dataset.export));
+  else if (action.dataset.export) {
+    const query = JSON.parse(action.dataset.export);
+    if (query.type === 'LAPORAN_INDIVIDU') openA4PdfViewer(action,() => loadReportPdf(query));
+    else openDocPreview(query);
+  }
   else if (action.dataset.download) openFile('document.download',{documentId:action.dataset.download});
   else openFile('attachment.download',{attachmentId:action.dataset.attachment});
 });
@@ -1838,7 +1848,7 @@ async function reportArchivePage() {
   const records = await rpcCall('report.archiveList',{period:f.period});
   const rows = records.map(row => [
     esc(row.employee ?? '—'),esc(row.period),esc(dateLabel(row.sentAt)),esc(row.version),
-    row.files.map(file => `<button type="button" class="button small" data-archive-file="${esc(file.attachmentId)}">${file.isPdf ? 'Lihat laporan' : esc(file.name)}</button>`).join(' ')
+    row.files.map(file => `<button type="button" class="button small" data-archive-file="${esc(file.attachmentId)}" data-archive-pdf="${file.isPdf ? 'true' : 'false'}">${file.isPdf ? 'Lihat laporan' : esc(file.name)}</button>`).join(' ')
   ]);
   return {html:`${heading('Laporan Terkirim','PDF laporan dan dokumentasi dari Drive privat.',routeButton('report','Buat laporan','small'))}
     ${routeSwitch('Bagian laporan', [['report','Isi hasil'],['reportArchive','Laporan terkirim']], 'reportArchive')}
@@ -1848,7 +1858,13 @@ async function reportArchivePage() {
       bindFilter(root,'reportArchive');
       root.addEventListener('click',event => {
         const button=event.target.closest('[data-archive-file]');
-        if (button) openFile('report.archiveFile',{attachmentId:button.dataset.archiveFile});
+        if (!button) return;
+        const payload = {attachmentId:button.dataset.archiveFile};
+        if (button.dataset.archivePdf === 'true') openA4PdfViewer(button,async () => {
+          const file = await rpcCall('report.archiveFile',payload);
+          return {...file,title:'Laporan Kegiatan Lembur'};
+        });
+        else openFile('report.archiveFile',payload);
       });
     }};
 }
