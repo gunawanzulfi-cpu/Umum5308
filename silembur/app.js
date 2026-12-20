@@ -486,11 +486,12 @@ function loginScreen(message = '', loginUrl = ui.portalLoginUrl || '') {
   app.innerHTML = `<main class="login-shell" data-view="login"><section class="login-art" aria-label="SILEMBUR"><div class="login-brand">${brand()}</div>
     <div class="login-copy"><h1>Pengelolaan lembur<br>BPS Kabupaten Lembata</h1><p>Pengajuan, persetujuan, dan pertanggungjawaban lembur dalam satu sistem.</p></div>
     <div class="login-preview"><span class="tile">${icon('file')}</span><h2>Alur kerja lembur</h2><div class="login-steps"><span>${icon('file',15)} Pengajuan</span><span>${icon('check',15)} Verifikasi Admin</span><span>${icon('shield',15)} Keputusan KPA</span></div></div></section>
-    <section class="login-main"><div></div><div class="login-form-panel"><div class="compact-brand">${brand()}</div><h2>Masuk melalui Portal 5308</h2>
+    <section class="login-main"><div></div><div class="login-form-panel"><button type="button" class="button quiet theme-switch" data-theme-toggle aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.9 13.3A9 9 0 0 1 10.7 3.1 9 9 0 1 0 20.9 13.3Z"/></svg><span>Mode gelap</span><span class="theme-indicator" aria-hidden="true"></span></button><div class="compact-brand">${brand()}</div><h2>Masuk melalui Portal 5308</h2>
     <p class="muted">Gunakan satu akun Portal 5308 untuk membuka SILEMBUR.</p>
     <div data-feedback tabindex="-1">${message ? errorHtml({message}) : ''}</div>
     ${loginUrl ? `<a class="button primary" href="${esc(loginUrl)}" target="_top" rel="noopener">Buka Portal 5308 ${icon('arrow')}</a>` : '<p class="callout warning">Tautan login portal belum dikonfigurasi.</p>'}</div>
     <footer class="login-footer">BPS Kabupaten Lembata</footer></section></main>`;
+  if (typeof window !== 'undefined') window.SilemburTheme?.sync(app);
 }
 function roleTitle() { return ui.identity.role === 'PEGAWAI' ? 'Pegawai' : ui.identity.role === 'ADMIN' ? 'Admin' : 'KPA'; }
 function navRows(routes, active) {
@@ -553,6 +554,7 @@ function shell(route) {
       <div class="profile-dropdown"><button type="button" data-route="profile">${icon('users')} Profil</button>
       ${links.includes('master') ? `<button type="button" data-route="master">${icon('grid')} Pengaturan</button>` : ''}
       ${links.includes('audit') ? `<button type="button" data-route="audit">${icon('file')} Audit</button>` : ''}
+      <button type="button" data-theme-toggle aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.9 13.3A9 9 0 0 1 10.7 3.1 9 9 0 1 0 20.9 13.3Z"/></svg><span>Mode gelap</span><span class="theme-indicator" aria-hidden="true"></span></button>
       <button type="button" data-logout>${icon('logout')} Keluar</button></div></details></div></header>
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
   app.querySelector('.skip').addEventListener('click',event => {event.preventDefault(); app.querySelector('main').focus();});
@@ -587,6 +589,7 @@ function shell(route) {
     if (event.key === 'Escape' && profile.open) {profile.open = false;profile.querySelector('summary')?.focus();}
   });
   upgradeVisualShell(route);
+  if (typeof window !== 'undefined') window.SilemburTheme?.sync(app);
 }
 
 document.addEventListener('pointerdown',event => {
@@ -776,7 +779,7 @@ async function openVisualDetail(root,route,trigger) {
   const dialog = document.createElement('dialog');
   dialog.className = 'visual-detail-dialog';
   dialog.setAttribute('aria-labelledby','visual-detail-title');
-  dialog.innerHTML = `<header class="visual-detail-head"><h2 id="visual-detail-title">Detail pengajuan</h2><button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header><div class="visual-detail-content" aria-busy="true"><div class="visual-detail-loading" role="status">${icon('clock')} Memuat detail pengajuan…</div></div><footer class="visual-detail-footer"><button type="button" class="button" data-visual-close>Kembali ke dasbor</button></footer>`;
+  dialog.innerHTML = `<header class="visual-detail-head"><h2 id="visual-detail-title">Detail pengajuan</h2><button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header><div class="visual-detail-content" aria-busy="true"><div class="visual-detail-loading" role="status">${icon('clock')} Memuat detail pengajuan…</div></div>`;
   root.append(dialog);
   dialog.addEventListener('click',event => {
     if (event.target.closest('[data-visual-close]') || event.target === dialog) dialog.close();
@@ -1106,17 +1109,36 @@ function spklFilename(row, identity) {
 async function loadSpklPdf(row) {
   const file = row.documentId
     ? await rpcCall('document.download',{documentId:row.documentId})
-    : await rpcCall('document.openPdf',{type:'SPKL',approvalId:row.approvalId});
+    : await rpcCall('document.openPdf',{type:'SPKL',approvalId:row.approvalId,...(row.decisionVersion == null ? {} : {expectedSourceVersion:row.decisionVersion})});
   if (file.mimeType !== 'application/pdf' || !file.base64) throw new Error('Berkas PDF tidak valid.');
   row.documentId = file.documentId || row.documentId;
   return {...file,name:spklFilename(row,ui.identity),title:'Surat Perintah Kerja Lembur'};
 }
 
+let sharedPdfPromise;
+function loadSharedPdfEngine() {
+  if (typeof SilemburPdf !== 'undefined') return Promise.resolve(SilemburPdf);
+  if (!sharedPdfPromise) {
+    sharedPdfPromise = new Promise((resolve,reject) => {
+      const script = document.createElement('script');
+      script.src = new URL('pdf-engine.js',location.href).href;
+      script.onload = () => typeof SilemburPdf !== 'undefined' ? resolve(SilemburPdf) : reject(new Error('Generator PDF belum tersedia.'));
+      script.onerror = () => {script.remove();reject(new Error('Generator PDF belum dapat dimuat. Coba lagi.'));};
+      document.head.append(script);
+    }).catch(error => {sharedPdfPromise = null;throw error;});
+  }
+  return sharedPdfPromise;
+}
+
 async function loadReportPdf(query) {
-  const file = await rpcCall('document.openPdf',query);
-  if (file.mimeType !== 'application/pdf' || !file.base64) throw new Error('Berkas PDF tidak valid.');
+  const records = ui.reportPdfPreview?.period === query.period ? ui.reportPdfPreview.records : null;
+  if (!records) throw new Error('Buka kembali halaman laporan sebelum pratinjau.');
+  const engine = await loadSharedPdfEngine();
+  const layout = engine.reportLayout(engine.reportPreviewRows(records),query.period);
+  if (!layout) throw new Error('Belum ada rincian laporan yang dapat dipratinjau.');
+  const bytes = engine.render('LAPORAN_INDIVIDU',layout);
   const name = (ui.identity.name || 'Pegawai').replace(/[^\p{L}\p{N}-]+/gu,'_');
-  return {...file,name:'Laporan_Lembur_'+name+'_'+query.period+'.pdf',title:'Laporan Kegiatan Lembur'};
+  return {base64:engine.base64(bytes),mimeType:'application/pdf',name:'Laporan_Lembur_'+name+'_'+query.period+'.pdf',title:'Laporan Kegiatan Lembur'};
 }
 
 function waitForSpklViewer(viewer) {
@@ -1261,7 +1283,7 @@ async function openDocPreview(query) {
     if (!body.isConnected || !body.closest('dialog')?.open) return;
     const allowed = !((query.type === 'SPKL' && ui.identity.role === 'KPA') || (query.type === 'DAFTAR_HADIR' && ui.identity.role !== 'ADMIN'));
     const enabled = allowed && ui.identity.documentsEnabled && data.rows.length > 0;
-    const formats = ['SPKL','DAFTAR_HADIR','DAFTAR_PENGAJUAN'].includes(query.type) ? ['PDF'] : ['PDF','XLSX'];
+    const formats = ['XLSX'];
     body.innerHTML = `<p data-document-status role="status" aria-live="polite" aria-atomic="true"></p><div class="split"><strong>${esc(data.title)}</strong>${badge(data.status ?? 'DRAFT')}</div><p>${esc(data.detail)}</p><p class="muted">${esc(data.note)}</p>
       ${table(data.headers,data.rows.map(row => row.map(value => esc(typeof value === 'number' ? number.format(value) : value))),data.title,'Tidak ada data untuk filter ini.')}
       ${data.footnote ? '<p class="muted">'+esc(data.footnote)+'</p>' : ''}
@@ -1514,7 +1536,6 @@ function detailPanels(record,names) {
 }
 function revisedDashboardActions(role, period) {
   return '<div class="controls position-actions">' + exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai') +
-    exportButton({type:'DAFTAR_PENGAJUAN',period},'PDF Pengajuan Bulan Ini') +
     (role === 'ADMIN' ? '<button type="button" class="button primary small" data-update-budget>Update Pagu Lembur</button>' +
       routeButton('master','Pengaturan','small') : '') + routeButton('audit','Audit','small') + '</div>';
 }
@@ -1679,8 +1700,7 @@ async function requestDetailPage(route,id,options = {}) {
   const canAdjust = role === 'ADMIN' && !record.locked && ['APPROVED','PARTIALLY_APPROVED'].includes(record.status);
   const refresh = options.refresh || (() => go(route,{id}));
   const titleActions = (options.modal ? '' : routeButton(route,'Kembali')) +
-    (editableDraft && !options.modal ? routeButton('request','Edit draf','primary',id) : '')+
-    (official && record.status !== 'DRAFT' ? exportButton({type:'DAFTAR_PENGAJUAN',submissionId:id},'PDF Pengajuan') : '');
+    (editableDraft && !options.modal ? routeButton('request','Edit draf','primary',id) : '');
   const original = table(['Pegawai','Tanggal WITA','Diminta','Jenis hari'],record.original.map(row => [
     esc(names.get(row.employeeId) ?? row.employeeId),dateLabel(row.date),actualHoursText(row.durationHours),
     row.holiday ? 'Hari libur' : row.holiday === false ? 'Hari kerja' : '—'
@@ -1749,7 +1769,7 @@ async function requestDetailPage(route,id,options = {}) {
         await whileBusy(form,async () => {
           const payload = {submissionId:id,decisions};
           if (!preview) form.querySelector('[data-preview]').textContent = 'Memeriksa ulang komitmen dan sisa pagu…';
-          const result = await rpcCall('approval.preview',payload);
+          const result = await rpcCall('approval.preview',payload,record.version);
           const approvedCount = decisions.filter(row => row.decision === 'APPROVED').length;
           const summary = result.budget
             ? `${approvedCount} rincian disetujui. Komitmen bruto ${amount(result.budget.candidateGross)} · sisa pagu ${amount(result.budget.remaining)}.`
@@ -1771,6 +1791,7 @@ async function requestDetailPage(route,id,options = {}) {
 async function reportPage() {
   const f = filters('report',{period:boardMonth()});
   const records = await rpcCall('report.mine',{period:f.period});
+  ui.reportPdfPreview = {period:f.period,records};
   const forms = records.map(row => {
     const exists = row.outcome != null || ['SUBMITTED','VERIFIED','REVISION_REQUIRED'].includes(row.status);
     const action = exists || row.editable ? `<button type="button" class="button small primary" data-report-open="${exists ? 'view' : 'edit'}" aria-expanded="false">${exists ? 'Lihat laporan' : 'Buat laporan'}</button>` : '';
@@ -1791,7 +1812,7 @@ async function reportPage() {
     `<form class="panel ui-action stack" data-report-submit="${esc(report.reportId)}" data-version="${report.version}">
     <div data-feedback tabindex="-1"></div><p>PDF laporan periode dan dokumentasi tersimpan di Drive privat dan tampil di Laporan Terkirim.</p>
     <div><button class="button primary" type="submit">Kirim dan arsipkan PDF</button></div></form>` : '';
-  return {html:`${heading('Laporan Individu','Isi hasil pekerjaan berdasarkan jadwal yang disetujui.',forms.length ? exportButton({type:'LAPORAN_INDIVIDU',period:f.period},'Pratinjau laporan','') + routeButton('reportArchive','Laporan Terkirim','small') : routeButton('reportArchive','Laporan Terkirim','small'))}
+  return {html:`${heading('Laporan Individu','Isi hasil pekerjaan berdasarkan jadwal yang disetujui.',records.some(row => !['CANCELLED','SUBMITTED','VERIFIED'].includes(row.status) && (row.actualMinutes != null || row.hasReportLine || !row.durationOnly)) ? exportButton({type:'LAPORAN_INDIVIDU',period:f.period},'Pratinjau laporan','') + routeButton('reportArchive','Laporan Terkirim','small') : routeButton('reportArchive','Laporan Terkirim','small'))}
     ${routeSwitch('Bagian laporan', [['report','Isi hasil'],['reportArchive','Laporan terkirim']], 'report')}<div class="stack">
     ${filterForm(monthField(f.period))}${records.some(row => row.editable) ? '<p class="visual-required-note"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p>' : ''}${forms.length ? forms.join('') : section('Jadwal disetujui',blank('Belum ada jadwal disetujui pada periode ini'))}
     ${submit}${!ui.identity.evidenceConfigured || !ui.identity.documentsEnabled ? unavailable('Pengiriman memerlukan penyimpanan Drive privat dan ketentuan bukti.') : ''}</div>`, bind(root) {

@@ -48,8 +48,10 @@ const uncachedPageReads = new Set([
   'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview',
   'document.preview','attachment.download','payment.preview'
 ]);
-const pageCacheStorageKey = 'silembur:read-cache:v8';
+const pageCacheStorageKey = 'silembur:read-cache:v9';
 const memoryOnlyReads = new Set(['profile.media','document.download','document.openPdf','report.archiveFile']);
+const pdfCacheStorageKey = 'silembur:pdf-cache:v9';
+const persistentPdfReads = new Set(['document.download','document.openPdf','report.archiveFile']);
 let pagesWritesPending = 0;
 let pagesReadAccount = null;
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
@@ -85,7 +87,53 @@ function invalidatePageReads(action) {
 }
 
 function eraseStoredPageReads() {
-  try { sessionStorage.removeItem(pageCacheStorageKey); } catch (_) { /* Storage is optional. */ }
+  try { sessionStorage.removeItem(pageCacheStorageKey); sessionStorage.removeItem(pdfCacheStorageKey); } catch (_) { /* Storage is optional. */ }
+}
+
+function persistPdfReads() {
+  if (!pagesReadAccount) return;
+  // Persist recent PDF bytes independently of the dashboard snapshot. A tab's
+  // sessionStorage survives reload, and its contents disappear with the tab.
+  const files = new Map(), entries = [];
+  let size = 0;
+  for (const [key,entry] of [...pagesReadCache].reverse()) {
+    if (!entry.ready || !persistentPdfReads.has(entry.action) || entry.data?.mimeType !== 'application/pdf' || !entry.data.base64) continue;
+    const fileKey = entry.data.documentId || key;
+    const bytes = entry.data.base64;
+    if (!files.has(fileKey)) {
+      if (size + bytes.length > 2500000) continue;
+      size += bytes.length;
+      files.set(fileKey,bytes);
+    }
+    const {base64,...metadata} = entry.data;
+    entries.push([key,entry.action,fileKey,metadata]);
+  }
+  // If browser storage is already occupied, retain the newest subset.
+  while (entries.length) {
+    const used = new Set(entries.map(entry=>entry[2]));
+    try {
+      sessionStorage.setItem(pdfCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,
+        entries,files:[...files].filter(([key])=>used.has(key))}));
+      return;
+    } catch (_) {entries.pop();}
+  }
+  try {sessionStorage.removeItem(pdfCacheStorageKey);} catch (_) {}
+}
+
+function restorePdfReads() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(pdfCacheStorageKey) || 'null');
+    if (stored?.account !== pagesReadAccount || stored.pending || !Array.isArray(stored.entries) || !Array.isArray(stored.files)) {
+      sessionStorage.removeItem(pdfCacheStorageKey);return;
+    }
+    const files = new Map(stored.files);
+    for (const [key,action,fileKey,metadata] of stored.entries) {
+      if (!persistentPdfReads.has(action) || JSON.parse(key)[0] !== pagesReadAccount || !files.has(fileKey)) continue;
+      const data={...metadata,base64:files.get(fileKey)};
+      if(data.mimeType !== 'application/pdf') continue;
+      pagesReadCache.set(key,{action,documentType:data.type,data,ready:true,promise:Promise.resolve(data)});
+    }
+  } catch (_) {try {sessionStorage.removeItem(pdfCacheStorageKey);} catch (_) {}}
 }
 
 function persistPageReads() {
@@ -94,12 +142,13 @@ function persistPageReads() {
   for (const [key,entry] of pagesReadCache) {
     if (entry.ready && !memoryOnlyReads.has(entry.action)) entries.push([key,entry.action,entry.data]);
   }
-  try { sessionStorage.setItem(pageCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,entries})); }
+  try { sessionStorage.removeItem(pdfCacheStorageKey); sessionStorage.setItem(pageCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,entries})); }
   catch (_) { eraseStoredPageReads(); }
+  persistPdfReads();
 }
 
 function initializeSilemburPageCache() {
-  try { sessionStorage.removeItem('silembur:read-cache:v7'); } catch (_) { /* Storage is optional. */ }
+  try { sessionStorage.removeItem('silembur:read-cache:v7'); sessionStorage.removeItem('silembur:read-cache:v8'); } catch (_) { /* Storage is optional. */ }
   pagesReadAccount = pagesActiveReadAccount();
   pagesReadCache.clear();
   // A new navigation from Portal must fetch current data. Only a reload restores this tab's snapshot.
@@ -115,6 +164,7 @@ function initializeSilemburPageCache() {
       if (JSON.parse(key)[0] !== pagesReadAccount) continue;
       pagesReadCache.set(key,{action,data,ready:true,promise:Promise.resolve(data)});
     }
+    restorePdfReads();
   } catch (_) { pagesReadCache.clear(); eraseStoredPageReads(); }
 }
 
@@ -185,7 +235,7 @@ async function pagesTransport(request) {
           persistPageReads();
         }
       }
-      if (!memoryOnlyReads.has(entry.action)) persistPageReads();
+      if (!memoryOnlyReads.has(entry.action) || persistentPdfReads.has(entry.action)) persistPageReads();
     }
     return data;
   },error => {
