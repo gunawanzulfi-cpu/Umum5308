@@ -35,6 +35,24 @@ const SilemburPdf = (() => {
     return output;
   }
 
+  function jpegDimensions(bytes) {
+    if (bytes[0] !== 255 || bytes[1] !== 216) throw new Error('Dokumentasi harus berupa JPEG.');
+    for (let offset=2;offset+3<bytes.length;) {
+      if (bytes[offset++] !== 255) break;
+      while (bytes[offset] === 255) offset++;
+      const marker=bytes[offset++];
+      const length=(bytes[offset]<<8)|bytes[offset+1];
+      if (length<2 || offset+length>bytes.length) break;
+      if ([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker)) {
+        const h=(bytes[offset+3]<<8)|bytes[offset+4],w=(bytes[offset+5]<<8)|bytes[offset+6];
+        if (w && h && bytes[offset+2]===8 && bytes[offset+7]===3) return {width:w,height:h};
+        break;
+      }
+      offset+=length;
+    }
+    throw new Error('Ukuran atau warna dokumentasi JPEG tidak valid.');
+  }
+
   function ascii(value) {
     const result = new Uint8Array(value.length);
     for (let i = 0; i < value.length; i++) result[i] = value.charCodeAt(i);
@@ -60,7 +78,7 @@ const SilemburPdf = (() => {
     return ready.length ? ready : pending.filter(row => row.actualMinutes != null || row.hasReportLine || !row.durationOnly);
   }
 
-  function reportLayout(rows,period) {
+  function reportLayout(rows,period,perSpkl=false) {
     if (!rows.length) return null;
     const chosen = sortReportRows(rows);
     const first = chosen[0];
@@ -68,7 +86,7 @@ const SilemburPdf = (() => {
     const [year,month] = period.split('-');
     return {
       version,date:first.reportDate || chosen.at(-1).date,
-      period:dates.length === 1 ? formatDate(dates[0],true) : months[Number(month)-1]+' '+year,
+      period:dates.length === 1 ? formatDate(dates[0],true) : perSpkl ? formatDate(dates[0])+' – '+formatDate(dates.at(-1)) : months[Number(month)-1]+' '+year,
       name:first.name,nip:first.nip,position:first.position || '—',grade:first.grade,
       numbers:[...new Set(chosen.map(row => row.spklNumber).filter(Boolean))].join(', ') || '—',
       signer:first.reportSigner || null,
@@ -173,7 +191,7 @@ const SilemburPdf = (() => {
     const assets=embeddedAssets();
     const pdf=writer(), catalog=pdf.reserve(), pagesRoot=pdf.reserve();
     const logo=pdf.stream(`/Type /XObject /Subtype /Image /Width ${assets.logo.width} /Height ${assets.logo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,decode64(assets.logo.data));
-    const embedded=new Map(), pages=[];
+    const embedded=new Map(), pages=[], photoResources=[];
     let commands=[], y=margin;
     const bottom=height-margin;
     function fontName(glyph) {
@@ -328,12 +346,35 @@ const SilemburPdf = (() => {
       if(layout.hasUnknownHours)paragraph('Rincian lama tanpa jam aktual ditandai — dan tidak termasuk dalam total jam.',{size:9,color:muted,after:6});
       signatures({lines:['Mengetahui / Menyetujui,','Kepala BPS Kabupaten Lembata,'],person:layout.signer},
         {lines:['Lewoleba, '+formatDate(layout.date),'Yang Melaksanakan Lembur,'],person:{name:layout.name,nip:layout.nip}});
+      const photos=layout.photos || [];
+      const gap=mm(5), boxWidth=(innerWidth-gap)/2;
+      for (let index=0;index<photos.length;index+=4) {
+        newPage();
+        paragraph('DOKUMENTASI KEGIATAN LEMBUR',{size:14,face:'bold',align:'center',after:3});
+        paragraph([layout.name,layout.numbers].filter(Boolean).join(' · '),{size:10,align:'center',after:10});
+        const top=y, boxHeight=(bottom-top-gap)/2, padding=mm(3), captionHeight=17;
+        for (let position=0;position<Math.min(4,photos.length-index);position++) {
+          const photo=photos[index+position], bytes=decode64(photo.base64);
+          const dimensions=jpegDimensions(bytes);
+          const ref=pdf.stream(`/Type /XObject /Subtype /Image /Width ${dimensions.width} /Height ${dimensions.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,bytes);
+          const name='Photo'+(photoResources.length+1);
+          photoResources.push({name,ref});
+          const x=margin+(position%2)*(boxWidth+gap), cellTop=top+Math.floor(position/2)*(boxHeight+gap);
+          const availableWidth=boxWidth-padding*2,availableHeight=boxHeight-padding*2-captionHeight;
+          const scale=Math.min(availableWidth/dimensions.width,availableHeight/dimensions.height);
+          const w=dimensions.width*scale,h=dimensions.height*scale;
+          const left=x+(boxWidth-w)/2, imageTop=cellTop+padding+(availableHeight-h)/2;
+          rect(x,cellTop,boxWidth,boxHeight,'#F7F8FA','#CBD5E1');
+          commands.push(`q ${num(w)} 0 0 ${num(h)} ${num(left)} ${num(height-imageTop-h)} cm /${name} Do Q`);
+          text('Foto '+(index+position+1),x+padding,cellTop+boxHeight-padding-captionHeight+3,{size:10,align:'center',available:availableWidth});
+        }
+      }
     }
     pages.push(commands);
     if(pages.length>1)pages.forEach((content,index)=>{
       commands=content;text((index+1)+' / '+pages.length,margin,height-margin+12,{size:9,color:muted,align:'right'});
     });
-    const resources=`<< /Font << ${[...embedded.values()].map(f=>'/'+f.name+' '+f.ref+' 0 R').join(' ')} >> /XObject << /Logo ${logo} 0 R >> >>`;
+    const resources=`<< /Font << ${[...embedded.values()].map(f=>'/'+f.name+' '+f.ref+' 0 R').join(' ')} >> /XObject << /Logo ${logo} 0 R ${photoResources.map(photo=>'/'+photo.name+' '+photo.ref+' 0 R').join(' ')} >> >>`;
     const refs=pages.map(content=>{
       const stream=pdf.stream('',ascii(content.join('\n')));
       return pdf.add(`<< /Type /Page /Parent ${pagesRoot} 0 R /MediaBox [0 0 ${num(width)} ${num(height)}] /Resources ${resources} /Contents ${stream} 0 R >>`);
@@ -343,5 +384,5 @@ const SilemburPdf = (() => {
     return pdf.finish(catalog);
   }
 
-  return Object.freeze({version,render,base64,reportLayout,reportPreviewRows});
+  return Object.freeze({version,render,base64,jpegDimensions,reportLayout,reportPreviewRows});
 })();

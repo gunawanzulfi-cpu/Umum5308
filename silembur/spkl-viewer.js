@@ -23,6 +23,12 @@ window.addEventListener('message',event => {
     if (![37,80,68,70,45].every((byte,index) => bytes[index] === byte)) throw new Error();
     pdfUrl = URL.createObjectURL(new Blob([bytes],{type:mimeType}));
     document.querySelector('#filename').textContent = name;
+    if (event.data.file.pdfDebug && event.data.file.pdfTiming) {
+      const timing = event.data.file.pdfTiming;
+      const labels = {datasetMs:'Data',reservationMs:'Reservasi',renderMs:'Render',storageMs:'Drive',commitMs:'Transaksi',totalMs:'Backend PDF',serverMs:'Apps Script',browserMs:'Browser'};
+      const summary = Object.keys(labels).filter(key=>Number.isFinite(timing[key])).map(key=>labels[key]+' '+timing[key]+' ms').join(' · ');
+      document.querySelector('#filename').textContent = name+' · '+(timing.cacheHit ? 'Cache browser; catatan pembuatan: ' : '')+summary;
+    }
     document.title = name;
     document.querySelector('#document-title').textContent = title || 'Dokumen Lembur';
     download.href = pdfUrl;

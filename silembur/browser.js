@@ -39,209 +39,170 @@ async function pagesRemoteTransport(request) {
 }
 
 const pagesReadCache = new Map();
-const cachedPageReads = new Set([
-  'ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
-  'report.mine','report.archiveList','document.list','master.list','dashboard.get','budget.summary',
-  'calendar.list','payment.list','report.queue','audit.list','profile.media','document.download','document.openPdf','report.archiveFile'
-]);
-const uncachedPageReads = new Set([
-  'ui.context','ui.navigation','auth.me','budget.editContext','approval.preview',
-  'document.preview','attachment.download','payment.preview'
-]);
-const pageCacheStorageKey = 'silembur:read-cache:v9';
-const memoryOnlyReads = new Set(['profile.media','document.download','document.openPdf','report.archiveFile']);
-const pdfCacheStorageKey = 'silembur:pdf-cache:v9';
-const persistentPdfReads = new Set(['document.download','document.openPdf','report.archiveFile']);
-let pagesWritesPending = 0;
-let pagesReadAccount = null;
+const cachedPageReads = new Set(['ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
+  'report.list','report.photos','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
+  'audit.list','profile.media','document.download','document.openPdf']);
+const uncachedPageReads = new Set(['ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
+const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos'];
 const affectedPageReads = {
-  'submission.saveDraft':submissionReads,
-  'submission.sendDraft':submissionReads,
-  'submission.submit':submissionReads,
-  'submission.adjust':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
-  'submission.lock':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
-  'review.start':submissionReads,
-  'review.returnForRevision':submissionReads,
-  'review.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
-  'approval.finalize':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
-  'approval.correct':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
-  'approval.cancel':[...submissionReads,'budget.summary','calendar.list','document.list','document.download','document.openPdf','report.mine','report.archiveList'],
+  'submission.saveDraft':submissionReads, 'submission.sendDraft':submissionReads,'submission.submit':submissionReads,
+  'submission.adjust':[...submissionReads,'budget.summary','document.list','document.openPdf','document.download',...reportReads],
+  'submission.lock':submissionReads,
+  'approval.finalize':[...submissionReads,'budget.summary','document.list',...reportReads],
   'budget.update':['ui.bootstrap','dashboard.get','budget.summary'],
-  'report.save':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
-  'report.send':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
-  'report.submit':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
-  'report.review':['ui.bootstrap','dashboard.get','report.mine','report.archiveList','report.queue'],
-  'attachment.upload':['report.mine','report.archiveList','report.queue'],
-  'document.generate':['document.list'],
-  'payment.finalizeBatch':['payment.list','payment.preview'],
-  'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get','calendar.list']
+  'report.save':reportReads,'report.send':reportReads,'report.return':reportReads,
+  'attachment.upload':reportReads,'document.generate':['document.list'],'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get']
 };
-
-function invalidatePageReads(action) {
-  const affected = affectedPageReads[action];
-  if (!affected) { pagesReadCache.clear(); return; }
-  for (const [key,entry] of pagesReadCache) {
-    if (affected.includes(entry.action) || (entry.action === 'document.openPdf' && /^(report\.|attachment\.)/.test(action) && entry.documentType === 'LAPORAN_INDIVIDU')) pagesReadCache.delete(key);
-  }
+let pagesReadAccount=null, pagesSessionMarker=null, pagesWritesPending=0, cacheDatabasePromise, cacheQueue=Promise.resolve();
+function pagesActiveReadAccount() {
+  const session=pagesSession?.current();
+  if (!session?.accessToken || session.mustChangePassword || !session.profile?.username) return null;
+  return JSON.stringify([session.profile.username,session.profile.role ?? null,session.modules ?? null]);
 }
-
-function eraseStoredPageReads() {
-  try { sessionStorage.removeItem(pageCacheStorageKey); sessionStorage.removeItem(pdfCacheStorageKey); } catch (_) { /* Storage is optional. */ }
+async function sessionCacheMarker(session=pagesSession?.current()) {
+  if (!session?.refreshToken) return null;
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(session.refreshToken));
+  return [...new Uint8Array(bytes)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
 }
-
-function persistPdfReads() {
-  if (!pagesReadAccount) return;
-  // Persist recent PDF bytes independently of the dashboard snapshot. A tab's
-  // sessionStorage survives reload, and its contents disappear with the tab.
-  const files = new Map(), entries = [];
-  let size = 0;
-  for (const [key,entry] of [...pagesReadCache].reverse()) {
-    if (!entry.ready || !persistentPdfReads.has(entry.action) || entry.data?.mimeType !== 'application/pdf' || !entry.data.base64) continue;
-    const fileKey = entry.data.documentId || key;
-    const bytes = entry.data.base64;
-    if (!files.has(fileKey)) {
-      if (size + bytes.length > 2500000) continue;
-      size += bytes.length;
-      files.set(fileKey,bytes);
-    }
-    const {base64,...metadata} = entry.data;
-    entries.push([key,entry.action,fileKey,metadata]);
-  }
-  // If browser storage is already occupied, retain the newest subset.
-  while (entries.length) {
-    const used = new Set(entries.map(entry=>entry[2]));
-    try {
-      sessionStorage.setItem(pdfCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,
-        entries,files:[...files].filter(([key])=>used.has(key))}));
-      return;
-    } catch (_) {entries.pop();}
-  }
-  try {sessionStorage.removeItem(pdfCacheStorageKey);} catch (_) {}
+function cacheDatabase() {
+  if (!cacheDatabasePromise) cacheDatabasePromise=new Promise((resolve,reject)=>{
+    const request=indexedDB.open('silembur-cache-v11',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('snapshots');
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+    request.onblocked=()=>reject(new Error('Cache sedang digunakan.'));
+  });
+  return cacheDatabasePromise;
 }
-
-function restorePdfReads() {
+async function cacheStore(mode,work) {
   try {
-    const stored = JSON.parse(sessionStorage.getItem(pdfCacheStorageKey) || 'null');
-    if (stored?.account !== pagesReadAccount || stored.pending || !Array.isArray(stored.entries) || !Array.isArray(stored.files)) {
-      sessionStorage.removeItem(pdfCacheStorageKey);return;
-    }
-    const files = new Map(stored.files);
-    for (const [key,action,fileKey,metadata] of stored.entries) {
-      if (!persistentPdfReads.has(action) || JSON.parse(key)[0] !== pagesReadAccount || !files.has(fileKey)) continue;
-      const data={...metadata,base64:files.get(fileKey)};
-      if(data.mimeType !== 'application/pdf') continue;
-      pagesReadCache.set(key,{action,documentType:data.type,data,ready:true,promise:Promise.resolve(data)});
-    }
-  } catch (_) {try {sessionStorage.removeItem(pdfCacheStorageKey);} catch (_) {}}
+    const db=await cacheDatabase();
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction('snapshots',mode), request=work(tx.objectStore('snapshots'));
+      tx.oncomplete=()=>resolve(request?.result);
+      tx.onabort=tx.onerror=()=>reject(tx.error);
+    });
+  }catch (_) {return undefined;}
 }
-
 function persistPageReads() {
-  if (!pagesReadAccount) { eraseStoredPageReads(); return; }
-  const entries = [];
-  for (const [key,entry] of pagesReadCache) {
-    if (entry.ready && !memoryOnlyReads.has(entry.action)) entries.push([key,entry.action,entry.data]);
-  }
-  try { sessionStorage.removeItem(pdfCacheStorageKey); sessionStorage.setItem(pageCacheStorageKey,JSON.stringify({account:pagesReadAccount,pending:pagesWritesPending>0,entries})); }
-  catch (_) { eraseStoredPageReads(); }
-  persistPdfReads();
+  const account=pagesReadAccount,marker=pagesSessionMarker;
+  if (!account || !marker) return Promise.resolve();
+  const entries=[...pagesReadCache].filter(([,entry])=>entry.ready).map(([key,entry])=>[key,entry.action,entry.data]);
+  const value={marker,pending:pagesWritesPending>0,entries};
+  cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.put(value,account)));
+  return cacheQueue;
 }
-
-function initializeSilemburPageCache() {
-  try { sessionStorage.removeItem('silembur:read-cache:v7'); sessionStorage.removeItem('silembur:read-cache:v8'); } catch (_) { /* Storage is optional. */ }
-  pagesReadAccount = pagesActiveReadAccount();
+function clearSilemburPageCache() {
+  const account=pagesReadAccount;
   pagesReadCache.clear();
-  // A new navigation from Portal must fetch current data. Only a reload restores this tab's snapshot.
-  const reload = typeof performance !== 'undefined' && performance.getEntriesByType?.('navigation')?.[0]?.type === 'reload';
-  if (!reload || !pagesReadAccount) { eraseStoredPageReads(); return; }
-  try {
-    const snapshot = JSON.parse(sessionStorage.getItem(pageCacheStorageKey) || 'null');
-    if (snapshot?.account !== pagesReadAccount || snapshot.pending || !Array.isArray(snapshot.entries)) {
-      eraseStoredPageReads(); return;
-    }
-    for (const [key,action,data] of snapshot.entries) {
-      if (typeof key !== 'string' || !cachedPageReads.has(action) || memoryOnlyReads.has(action)) continue;
-      if (JSON.parse(key)[0] !== pagesReadAccount) continue;
+  if (typeof ui!=='undefined') ui.initialDashboard=null;
+  if (!account) return Promise.resolve();
+  cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.delete(account)));
+  return cacheQueue;
+}
+async function initializeSilemburPageCache() {
+  try {for (const key of ['silembur:read-cache:v7','silembur:read-cache:v8','silembur:read-cache:v9','silembur:pdf-cache:v9']) sessionStorage.removeItem(key);}catch (_) { /* Old cache is optional. */ }
+  pagesReadAccount=pagesActiveReadAccount();
+  try {pagesSessionMarker=await sessionCacheMarker();}catch (_) {pagesSessionMarker=null;}
+  if (!pagesReadAccount || !pagesSessionMarker) return;
+  const snapshot=await cacheStore('readonly',store=>store.get(pagesReadAccount));
+  if (snapshot?.marker!==pagesSessionMarker || snapshot?.pending || !Array.isArray(snapshot?.entries)) {
+    await cacheStore('readwrite',store=>store.clear()); return;
+  }
+  for (const [key,action,data] of snapshot.entries) {
+    if (cachedPageReads.has(action) && JSON.parse(key)[0]===pagesReadAccount) {
       pagesReadCache.set(key,{action,data,ready:true,promise:Promise.resolve(data)});
     }
-    restorePdfReads();
-  } catch (_) { pagesReadCache.clear(); eraseStoredPageReads(); }
+  }
 }
-
-function pagesActiveReadAccount() {
-  const session = pagesSession?.current();
-  if (!session?.accessToken || session.mustChangePassword || !session.profile?.username) return null;
-  // Access-token rotation is part of the same account's active Portal session.
-  return JSON.stringify([session.profile.username,session.profile.role ?? null]);
+async function observePageReadAccount(account,session=pagesSession?.current()) {
+  if (pagesReadAccount!==account) {
+    await clearSilemburPageCache();
+    pagesReadAccount=account;
+    try {pagesSessionMarker=await sessionCacheMarker(session);}catch (_) {pagesSessionMarker=null;}
+    return;
+  }
+  const previous=pagesSessionMarker;
+  try {pagesSessionMarker=await sessionCacheMarker(session);}catch (_) {pagesSessionMarker=null;}
+  if (previous!==pagesSessionMarker) await persistPageReads();
 }
-
-function observePageReadAccount(account) {
-  if (pagesReadAccount === account) return;
-  pagesReadCache.clear();
-  eraseStoredPageReads();
-  pagesReadAccount = account;
+function pagesReadKey(account,action,payload) {
+  return JSON.stringify([account,action,Object.keys(payload).sort().map(key=>[key,payload[key]])]);
 }
-
-function pagesReadKey(account, action, payload) {
-  const fields = Object.keys(payload).sort().map(field => [field,payload[field]]);
-  return JSON.stringify([account,action,fields]);
+function invalidatePageReads(action,result) {
+  const affected=affectedPageReads[action];
+  if (!affected) {pagesReadCache.clear();return;}
+  for (const [key,entry] of pagesReadCache) {
+    if (!affected.includes(entry.action)) continue;
+    if (action==='report.save' && result?.reportId && ['ui.bootstrap','dashboard.get'].includes(entry.action) && entry.ready) {
+      const data=entry.data, dashboard=entry.action==='ui.bootstrap'?data.dashboard:data;
+      if (dashboard?.reportMonitor) {
+        dashboard.reportMonitor=dashboard.reportMonitor.map(row=>row.reportId===result.reportId?{...row,hasReport:result.rows.every(line=>!!line.outcome),hasPhoto:result.photos.length>0}:row);
+        dashboard.reportsDue=dashboard.reportMonitor.filter(row=>!row.hasReport||!row.hasPhoto).length;
+        pagesReadCache.set(key,{action:entry.action,data,ready:true,promise:Promise.resolve(data)});
+      } else pagesReadCache.delete(key);
+    } else if (entry.action==='report.list' && Array.isArray(entry.data) && result?.reportId) {
+      const data=entry.data.map(group=>group.reportId===result.reportId?result:group);
+      pagesReadCache.set(key,{action:entry.action,data,ready:true,promise:Promise.resolve(data)});
+    } else if (entry.action==='report.photos' && result?.reportId) {
+      const [, ,fields]=JSON.parse(key);
+      if (fields.some(([field,value])=>field==='approvalId' && value===result.approvalId)) pagesReadCache.delete(key);
+    } else pagesReadCache.delete(key);
+  }
 }
-
-function clearSilemburPageCache() {
-  pagesReadCache.clear();
-  eraseStoredPageReads();
-  if (typeof ui !== 'undefined') ui.initialDashboard = null;
+function rememberReportPhotos(result,photos) {
+  if (!result || !photos.length || !pagesReadAccount) return;
+  const key=pagesReadKey(pagesReadAccount,'report.photos',{approvalId:result.approvalId,employeeId:result.employeeId,version:result.version});
+  const data=result.photos.map(photo=>photos.find(item=>item.attachmentId===photo.attachmentId)).filter(Boolean);
+  if (data.length!==result.photos.length) return;
+  pagesReadCache.set(key,{action:'report.photos',data,ready:true,promise:Promise.resolve(data)});
+  return persistPageReads();
 }
-
+function cachedReportPhotos(group) {
+  const key=pagesReadKey(pagesReadAccount,'report.photos',{approvalId:group.approvalId,employeeId:group.employeeId,version:group.version});
+  return pagesReadCache.get(key)?.data || [];
+}
 async function pagesTransport(request) {
+  const account=pagesActiveReadAccount();
+  if (account!==pagesReadAccount) await observePageReadAccount(account);
   if (!cachedPageReads.has(request.action)) {
     if (uncachedPageReads.has(request.action)) return pagesRemoteTransport(request);
-    // Confirmed writes invalidate the relevant stored reads.
     pagesWritesPending++;
-    persistPageReads();
+    await persistPageReads();
     try {
-      const data = await pagesRemoteTransport(request);
-      invalidatePageReads(request.action);
-      return data;
-    } catch (error) {
-      // A disconnected request may have completed on the server.
-      if (['TRANSPORT','INTERNAL_ERROR'].includes(error.code)) invalidatePageReads(request.action);
-      throw error;
-    } finally { pagesWritesPending--; persistPageReads(); }
-  }
-
-  const account = pagesActiveReadAccount();
-  observePageReadAccount(account);
-  if (!account) return pagesRemoteTransport(request);
-  if (pagesWritesPending) return pagesRemoteTransport(request);
-  const key = pagesReadKey(account,request.action,request.payload);
-  const existing = pagesReadCache.get(key);
-  if (existing) {
-    if (typeof ui !== 'undefined' && typeof ui.rpcBackendTimings?.set === 'function') {
-      ui.rpcBackendTimings.set(request.requestId,{serverMs:null,cacheHit:true});
-    }
-    return existing.promise;
-  }
-  const entry = {action:request.action,documentType:request.payload.type};
-  entry.promise = pagesRemoteTransport(request).then(data => {
-    if (pagesReadCache.get(key) === entry) {
-      entry.data = data;
-      entry.ready = true;
-      if (request.action === 'document.openPdf' && data.documentId) {
-        const downloadKey = pagesReadKey(account,'document.download',{documentId:data.documentId});
-        pagesReadCache.set(downloadKey,{action:'document.download',data,ready:true,promise:Promise.resolve(data)});
-        if (data.generated) {
-          invalidatePageReads('document.generate');
-          persistPageReads();
-        }
+      const result=await pagesRemoteTransport(request);
+      if (account!==pagesActiveReadAccount()) throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
+      if (result?.pdf && result.archive?.attachmentId) {
+        const key=pagesReadKey(account,'report.archiveFile',{attachmentId:result.archive.attachmentId});
+        const data=result.pdf;
+        pagesReadCache.set(key,{action:'report.archiveFile',data,ready:true,promise:Promise.resolve(data)});
+        delete result.pdf;
       }
-      if (!memoryOnlyReads.has(entry.action) || persistentPdfReads.has(entry.action)) persistPageReads();
+      invalidatePageReads(request.action,result);
+      return result;
+    }catch(error) {
+      if (['TRANSPORT','INTERNAL_ERROR','VERSION_CONFLICT'].includes(error.code)) invalidatePageReads(request.action);
+      throw error;
+    }finally {pagesWritesPending--;await persistPageReads();}
+  }
+  if (!account || pagesWritesPending) return pagesRemoteTransport(request);
+  const key=pagesReadKey(account,request.action,request.payload);
+  if (pagesReadCache.has(key)) return pagesReadCache.get(key).promise;
+  const entry={action:request.action};
+  entry.promise=pagesRemoteTransport(request).then(async data=>{
+    if (account!==pagesActiveReadAccount()) throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
+    if (pagesReadCache.get(key)===entry) {
+      entry.data=data;entry.ready=true;
+      if (request.action==='document.openPdf' && data.documentId) {
+        const fileKey=pagesReadKey(account,'document.download',{documentId:data.documentId});
+        pagesReadCache.set(fileKey,{action:'document.download',data,ready:true,promise:Promise.resolve(data)});
+        if (data.generated) invalidatePageReads('document.generate');
+      }
+      await persistPageReads();
     }
     return data;
-  },error => {
-    if (pagesReadCache.get(key) === entry) pagesReadCache.delete(key);
-    throw error;
-  });
+  },error=>{if (pagesReadCache.get(key)===entry) pagesReadCache.delete(key);throw error;});
   pagesReadCache.set(key,entry);
   return entry.promise;
 }
@@ -258,7 +219,7 @@ async function bootstrapPages() {
     location.replace(pagesPortalUrl);
     return;
   }
-  initializeSilemburPageCache();
+  await initializeSilemburPageCache();
   const pagesAccount = pagesSession.current()?.profile?.username;
   window.addEventListener?.('pageshow',event => {
     if (!event.persisted || !ui.identity) return;
@@ -266,11 +227,10 @@ async function bootstrapPages() {
     if (pagesSession.current()?.profile?.username !== pagesAccount || pagesSession.current()?.mustChangePassword) {
       clearSession(); location.replace(pagesPortalUrl); return;
     }
-    clearSilemburPageCache();
-    go('dashboard',{}, {preserveContent:true});
+    observePageReadAccount(pagesActiveReadAccount());
   });
   pagesSession.onChange(session => {
-    observePageReadAccount(pagesActiveReadAccount());
+    observePageReadAccount(pagesActiveReadAccount(),session);
     if (!session || session.mustChangePassword || session.profile?.username !== pagesAccount) {
       clearSession();
       location.replace(pagesPortalUrl);
@@ -279,6 +239,7 @@ async function bootstrapPages() {
   try {
     ui.initialDashboard = await rpcCall('ui.bootstrap');
     ui.identity = ui.initialDashboard.identity;
+    await observePageReadAccount(pagesActiveReadAccount());
     await go('dashboard');
   } catch (error) {
     clearSession();
