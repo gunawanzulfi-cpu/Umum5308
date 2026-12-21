@@ -41,7 +41,7 @@ async function pagesRemoteTransport(request) {
 const pagesReadCache = new Map();
 const cachedPageReads = new Set(['ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.list','report.photos','report.previewPdf','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
-  'audit.list','profile.media','document.download','document.openPdf']);
+  'profile.media','document.download','document.openPdf']);
 const uncachedPageReads = new Set(['ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
 const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos','report.previewPdf'];
@@ -57,6 +57,9 @@ const affectedPageReads = {
 let pagesReadAccount=null, pagesSessionMarker=null, pagesWritesPending=0, cacheDatabasePromise, cacheQueue=Promise.resolve();
 const pagesReadIndex=new Map(), dashboardRefreshes=new Map();
 const cacheMetaKey='silembur:v3:metadata';
+const reportPreviewFormat=3;
+const sharedSpklFormat=1;
+const sharedSpklCacheActions=new Set(['document.list','document.openPdf','document.download']);
 const diskKey=key=>'silembur:v3:entry:'+key;
 function pagesActiveReadAccount() {
   const session=pagesSession?.current();
@@ -95,7 +98,7 @@ function makeMemoryEntry(action,data,stale=false) {
   return {action,data,stale,ready:true,promise:Promise.resolve(data)};
 }
 function setPageEntry(key,action,data,stale=false) {
-  pagesReadIndex.set(key,{action,stale});
+  pagesReadIndex.set(key,{action,stale,...(action==='document.openPdf'&&data?.documentId?{documentId:data.documentId}:{})});
   pagesReadCache.set(key,makeMemoryEntry(action,data,stale));
 }
 function erasePageEntry(key) {
@@ -105,7 +108,7 @@ function erasePageEntry(key) {
 // marker, so a large PDF is never serialized again when another menu is saved.
 function persistPageReads(changed=[],removed=[]) {
   if (!pagesReadAccount || !pagesSessionMarker) return Promise.resolve();
-  const meta={release:3,account:pagesReadAccount,marker:pagesSessionMarker,pending:pagesWritesPending>0,index:[...pagesReadIndex]};
+  const meta={release:3,reportPreviewFormat,sharedSpklFormat,account:pagesReadAccount,marker:pagesSessionMarker,pending:pagesWritesPending>0,index:[...pagesReadIndex]};
   const values=changed.map(key=>[key,pagesReadCache.get(key)]).filter(([,entry])=>entry?.ready)
     .map(([key,entry])=>[diskKey(key),entry.data]);
   const deletes=removed.map(diskKey);
@@ -145,9 +148,9 @@ async function initializeSilemburPageCache() {
     // and menu data, but regenerate saved report previews with the current layout.
     const legacy=await cacheStore('readonly',store=>store.get(pagesReadAccount));
     if(legacy?.release===2&&legacy.marker===pagesSessionMarker&&!legacy.pending&&Array.isArray(legacy.entries)){
-      const entries=legacy.entries.filter(([key,action])=>cachedPageReads.has(action)&&action!=='report.previewPdf'&&JSON.parse(key)[0]===pagesReadAccount);
+      const entries=legacy.entries.filter(([key,action])=>cachedPageReads.has(action)&&action!=='report.previewPdf'&&!sharedSpklCacheActions.has(action)&&JSON.parse(key)[0]===pagesReadAccount);
       for(const [key,action] of entries)pagesReadIndex.set(key,{action,stale:false});
-      meta={release:3,account:pagesReadAccount,marker:pagesSessionMarker,pending:false,index:[...pagesReadIndex]};
+      meta={release:3,reportPreviewFormat,sharedSpklFormat,account:pagesReadAccount,marker:pagesSessionMarker,pending:false,index:[...pagesReadIndex]};
       await cacheStore('readwrite',store=>{
         for(const [key,,data] of entries)store.put(data,diskKey(key));
         store.delete(pagesReadAccount);return store.put(meta,cacheMetaKey);
@@ -157,9 +160,14 @@ async function initializeSilemburPageCache() {
   if (meta?.release!==3 || meta.account!==pagesReadAccount || meta.marker!==pagesSessionMarker || meta.pending || !Array.isArray(meta.index)) {
     pagesReadIndex.clear();await cacheStore('readwrite',store=>store.clear());return;
   }
+  const obsolete=[];
   for (const [key,info] of meta.index) {
-    if(cachedPageReads.has(info.action)&&JSON.parse(key)[0]===pagesReadAccount)pagesReadIndex.set(key,info);
+    if(cachedPageReads.has(info.action)&&JSON.parse(key)[0]===pagesReadAccount&&
+      (info.action!=='report.previewPdf'||meta.reportPreviewFormat===reportPreviewFormat)&&
+      (!sharedSpklCacheActions.has(info.action)||meta.sharedSpklFormat===sharedSpklFormat))pagesReadIndex.set(key,info);
+    else obsolete.push(key);
   }
+  if(obsolete.length||meta.reportPreviewFormat!==reportPreviewFormat||meta.sharedSpklFormat!==sharedSpklFormat)await persistPageReads([],obsolete);
   // A cold browser needs just one small dashboard entry. Load the other menus
   // and document bytes on demand from their independent records.
   await loadDiskEntry(pagesReadKey(pagesReadAccount,'ui.bootstrap',{}));
@@ -302,6 +310,13 @@ async function pagesTransport(request) {
       if(disk.stale&&request.action==='ui.bootstrap')refreshStaleDashboard(request,key,disk);
       return disk.data;
     }
+    if(request.action==='document.download'){
+      const source=[...pagesReadIndex].find(([,info])=>info.action==='document.openPdf'&&info.documentId===request.payload.documentId);
+      if(source){
+        const cached=pagesReadCache.get(source[0])||await loadDiskEntry(source[0]);
+        if(cached){pagesReadCache.delete(key);return cached.promise;}
+      }
+    }
     const data=await pagesRemoteTransport(request);
     if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
     if(pagesReadCache.get(key)===entry){
@@ -309,7 +324,8 @@ async function pagesTransport(request) {
       const changed=[key];
       if(request.action==='document.openPdf'&&data.documentId){
         const fileKey=pagesReadKey(account,'document.download',{documentId:data.documentId});
-        setPageEntry(fileKey,'document.download',data);changed.push(fileKey);
+        const wasStored=pagesReadIndex.has(fileKey);erasePageEntry(fileKey);
+        if(wasStored)await persistPageReads([], [fileKey]);
         if(data.generated)await invalidatePageReads('document.generate');
       }
       await persistPageReads(changed);

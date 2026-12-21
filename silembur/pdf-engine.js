@@ -91,7 +91,7 @@ const SilemburPdf = (() => {
       numbers:[...new Set(chosen.map(row => row.spklNumber).filter(Boolean))].join(', ') || '—',
       signer:first.reportSigner || null,
       rows:chosen.map((row,index) => [index+1,formatDate(row.date,true),
-        row.actualMinutes == null ? '—' : (perSpkl&&row.start&&row.end?row.start+'–'+row.end+'\n':'')+(row.actualMinutes/60)+' Jam',row.task || '',row.outcome || '']),
+        row.actualMinutes == null ? '—' : (perSpkl&&row.start&&row.end?row.start+'–'+row.end+'\n':'')+(version>=10&&perSpkl?'('+(row.actualMinutes/60)+' Jam)':(row.actualMinutes/60)+' Jam'),row.task || '',row.outcome || '']),
       total:chosen.reduce((sum,row) => sum+(row.actualMinutes ?? 0),0)/60,
       hasUnknownHours:chosen.some(row => row.actualMinutes == null)
     };
@@ -362,7 +362,7 @@ const SilemburPdf = (() => {
         y+=lines.length*14;
       }
       y+=10;
-      table(['No.','Hari / Tanggal','Total Jam','Uraian Kegiatan','Output / Hasil'],layout.rows,version>=10?[13,30,28,32,75]:[13,30,22,27,86],[0,2],
+      table(['No.','Hari / Tanggal','Total Jam','Uraian Kegiatan','Output / Hasil'],layout.rows,version>=10?[13,30,28,36,71]:[13,30,22,27,86],[0,2],
         ['','Total Jam Lembur',layout.total+' Jam','','']);
       if(layout.hasUnknownHours)paragraph('Rincian lama tanpa jam aktual ditandai — dan tidak termasuk dalam total jam.',{size:9,color:muted,after:6});
       signatures({lines:['Mengetahui / Menyetujui,','Kepala BPS Kabupaten Lembata,'],person:layout.signer},

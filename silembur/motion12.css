@@ -1,0 +1,46 @@
+/* Animate UI-inspired motion for the native HTML controls. */
+:root{--local-press:120ms;--local-swap:150ms;--local-popup:180ms;--local-dialog:220ms;--local-ease:cubic-bezier(.2,.75,.25,1)}
+.button,.visual-nav-link,.visual-panel-tool,.report-icon-action,.table-sort-button{transition:transform var(--local-press) var(--local-ease),background-color var(--local-swap),color var(--local-swap),border-color var(--local-swap)}
+.button:active:not(:disabled),.visual-nav-link:active,.visual-panel-tool:active,.table-sort-button:active{transform:scale(.97)}
+.visual-header-nav,.visual-monthly-toggle{position:relative}
+.local-selection-indicator{position:absolute;bottom:0;left:0;height:3px;border-radius:4px 4px 0 0;background:#9bd8ff;pointer-events:none;transform-origin:left;z-index:2}
+.visual-monthly-toggle .local-selection-indicator{height:2px;bottom:1px;background:#8ecdf8}
+.visual-header .visual-nav-link[aria-current="page"]{border-bottom-color:transparent}
+.workspace #page .visual-month-track>span{animation:none!important;transform-origin:bottom;transition:transform 260ms var(--local-ease)}
+.workspace .visual-kpi strong{animation:none}
+.workspace .visual-kpi:hover .visual-kpi-icon svg{animation:local-kpi-icon 200ms var(--local-ease) both}
+@keyframes local-kpi-icon{50%{transform:translateY(-2px) scale(1.07)}to{transform:none}}
+.local-refresh-spin{display:inline-flex;animation:local-spin .85s linear infinite}
+@keyframes local-spin{to{transform:rotate(360deg)}}
+dialog[open],.visual-detail-dialog[open],.visual-panel-dialog[open]{animation:local-dialog-in var(--local-dialog) var(--local-ease) both}
+@keyframes local-dialog-in{from{opacity:0;transform:translateY(7px) scale(.985)}to{opacity:1;transform:none}}
+.profile-dropdown{transform-origin:top right;animation:local-dropdown-in var(--local-popup) var(--local-ease) both}
+@keyframes local-dropdown-in{from{opacity:0;transform:scale(.94) translateY(-3px)}to{opacity:1;transform:none}}
+.local-list-updated,.report-photo-tile{animation:local-list-in 170ms var(--local-ease) both}
+@keyframes local-list-in{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:none}}
+.report-signature-toggle span:after{transition:transform 150ms cubic-bezier(.26,1.22,.5,1)}
+.report-send-reason{display:block;font-size:11px;line-height:1.3;margin-top:4px;color:var(--muted)}
+.workspace #page .report-actions .report-icon-action:enabled{background:#155b9b;border-color:#155b9b;color:#fff}
+.workspace #page .report-actions .report-icon-action:disabled{background:#d7e0e8;border-color:#d7e0e8;color:#65798b;opacity:1;box-shadow:none}
+:root[data-theme="dark"] .workspace #page .report-actions .report-icon-action:enabled{background:#1f609c;border-color:#1f609c;color:#fff}
+:root[data-theme="dark"] .workspace #page .report-actions .report-icon-action:disabled{background:#455361;border-color:#455361;color:#b8c5d0;opacity:1;box-shadow:none}
+.additional-actions{margin-top:9px;border-top:1px solid var(--border);padding-top:7px}
+.additional-actions summary{cursor:pointer;font-weight:600;color:var(--primary);width:fit-content;padding:5px 0}
+.additional-actions[open] form{margin-top:7px;animation:local-list-in 150ms var(--local-ease)}
+.employee-multi-dialog{width:min(520px,92vw);padding:14px}
+.multi-employee-list{display:grid;gap:5px;max-height:45dvh;overflow:auto;padding:3px}
+.multi-employee-choice{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:7px;padding:9px 12px;cursor:pointer;background:var(--surface);transition:border-color var(--local-swap),background var(--local-swap)}
+.multi-employee-choice:has(input:checked){background:var(--surface-soft);border-color:var(--primary)}
+.multi-employee-choice[hidden]{display:none}
+.multi-employee-choice input{width:18px;height:18px;accent-color:var(--primary)}
+.local-success-notice{display:flex;align-items:center;gap:7px;animation:local-notice-in var(--local-popup) var(--local-ease) both}
+@keyframes local-notice-in{from{opacity:0;transform:translateY(7px) scale(.98)}to{opacity:1;transform:none}}
+@supports(appearance:base-select){
+  select,select::picker(select){appearance:base-select}
+  select::picker(select){border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);transform-origin:top;animation:local-dropdown-in var(--local-popup) var(--local-ease) both;box-shadow:0 9px 24px #152b4827}
+  select::picker-icon{transition:transform var(--local-swap) var(--local-ease)}
+  select:open::picker-icon{transform:rotate(180deg)}
+  select option{padding:7px 10px;transition:background-color var(--local-swap)}
+  select option:checked{color:var(--primary);font-weight:600}
+}
+@media(prefers-reduced-motion:reduce){.button,.visual-nav-link,.visual-panel-tool,.report-icon-action,.table-sort-button,.local-selection-indicator,.visual-month-track>span{transition:none!important;animation:none!important}.local-refresh-spin{animation:none!important}.local-list-updated,.report-photo-tile,.local-success-notice,dialog[open],.profile-dropdown{animation:none!important}}
