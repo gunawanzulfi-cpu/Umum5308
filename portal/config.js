@@ -6,7 +6,7 @@ window.PORTAL_CONFIG = {
   // URL /exec backend aplikasi: dibangunkan di latar belakang setelah portal terbuka (mengurangi cold start)
   // dan dipakai halaman uji kecepatan.
   appApis: {
-    SIPERBA: 'https://script.google.com/macros/s/AKfycbyfZ4QrfsX5mw13dCTmZrLCywx_Ui1c8m1V4sbZV_OqBnv2pg_qXMTVIpcs1B6Vg_oa7w/exec',
+    SIPERBA: 'https://script.google.com/macros/s/AKfycbyWyrXmHlDDxU-i8ne96kBGbbiBOwUcsw_WrJ82U5h6513ndEAtw8bbTQ1tA-XSye14YA/exec',
     PERJADIN: 'https://script.google.com/macros/s/AKfycby3MsHIFDVZMoFUG45TdG2RwPuxGv4GvPWqcNF02zDQSqTJ8C6D2v_8kzhN05dTwlCJ/exec'
   }
 };
