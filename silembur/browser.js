@@ -42,7 +42,7 @@ const pagesReadCache = new Map();
 const cachedPageReads = new Set(['ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
   'report.list','report.photos','report.previewPdf','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
   'profile.media','document.download','document.openPdf']);
-const uncachedPageReads = new Set(['ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
+const uncachedPageReads = new Set(['ui.navigationSnapshot','notification.read','ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
 const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos','report.previewPdf'];
 const affectedPageReads = {
@@ -55,7 +55,7 @@ const affectedPageReads = {
   'attachment.upload':reportReads,'document.generate':['document.list'],'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get']
 };
 let pagesReadAccount=null, pagesSessionMarker=null, pagesWritesPending=0, cacheDatabasePromise, cacheQueue=Promise.resolve();
-const pagesReadIndex=new Map(), dashboardRefreshes=new Map();
+const pagesReadIndex=new Map();
 const cacheMetaKey='silembur:v3:metadata';
 const reportPreviewFormat=3;
 const sharedSpklFormat=1;
@@ -123,7 +123,8 @@ function persistPageReads(changed=[],removed=[]) {
   return cacheQueue;
 }
 function clearSilemburPageCache() {
-  pagesReadCache.clear();pagesReadIndex.clear();dashboardRefreshes.clear();
+  resetNavigationSnapshot();
+  pagesReadCache.clear();pagesReadIndex.clear();
   if (typeof ui!=='undefined') ui.initialDashboard=null;
   cacheQueue=cacheQueue.then(()=>cacheStore('readwrite',store=>store.clear()));
   return cacheQueue;
@@ -238,6 +239,7 @@ async function invalidatePageReads(action,result) {
         setPageEntry(key,info.action,data.map(group=>group.reportId===result.reportId?result:group));changed.push(key);continue;
       }
     }
+    if(navigationReady && navigationMenuAction(info.action)) continue;
     erasePageEntry(key);removed.push(key);
   }
   // Drop in-flight entries affected by a write as well; old read results may
@@ -256,20 +258,6 @@ function rememberReportPhotos(result,photos) {
 function cachedReportPhotos(group) {
   const key=pagesReadKey(pagesReadAccount,'report.photos',{approvalId:group.approvalId,employeeId:group.employeeId,version:group.version});
   return pagesReadCache.get(key)?.data || [];
-}
-function refreshStaleDashboard(request,key,entry) {
-  if(dashboardRefreshes.has(key)||typeof ui==='undefined')return;
-  const account=pagesReadAccount;
-  const pending=new Promise(resolve=>setTimeout(resolve,0)).then(async()=>{
-    const data=await pagesRemoteTransport(request);
-    if(account!==pagesReadAccount||pagesReadCache.get(key)!==entry||pagesWritesPending)return;
-    setPageEntry(key,request.action,data);
-    await persistPageReads([key]);
-    if(ui.route==='dashboard'&&ui.identity&&!document.querySelector('dialog[open]')){
-      ui.initialDashboard=data;await go('dashboard',ui.params||{},{keepScroll:true,preserveContent:true});
-    }
-  }).catch(()=>{}).finally(()=>dashboardRefreshes.delete(key));
-  dashboardRefreshes.set(key,pending);
 }
 async function pagesTransport(request) {
   const account=pagesActiveReadAccount();
@@ -290,24 +278,24 @@ async function pagesTransport(request) {
         delete result.pdf;
       }
       await invalidatePageReads(request.action,result);
+      markNavigationWrite(request.action,result);
       return result;
     }catch(error) {
       if (['TRANSPORT','INTERNAL_ERROR','VERSION_CONFLICT'].includes(error.code)) await invalidatePageReads(request.action);
       throw error;
-    }finally {pagesWritesPending--;await persistPageReads();}
+    }finally {pagesWritesPending--;await persistPageReads();flushNavigationRefresh();}
   }
-  if (!account || pagesWritesPending) return pagesRemoteTransport(request);
+  if (!account) return pagesRemoteTransport(request);
   const key=pagesReadKey(account,request.action,request.payload);
   const existing=pagesReadCache.get(key);
+  if(pagesWritesPending && !(existing?.ready && navigationMenuAction(request.action))) return pagesRemoteTransport(request);
   if(existing){
-    if(existing.stale&&request.action==='ui.bootstrap')refreshStaleDashboard(request,key,existing);
     return existing.promise;
   }
   const entry={action:request.action};
   entry.promise=(async()=>{
     const disk=await loadDiskEntry(key);
     if(disk){
-      if(disk.stale&&request.action==='ui.bootstrap')refreshStaleDashboard(request,key,disk);
       return disk.data;
     }
     if(request.action==='document.download'){
@@ -326,7 +314,7 @@ async function pagesTransport(request) {
         const fileKey=pagesReadKey(account,'document.download',{documentId:data.documentId});
         const wasStored=pagesReadIndex.has(fileKey);erasePageEntry(fileKey);
         if(wasStored)await persistPageReads([], [fileKey]);
-        if(data.generated)await invalidatePageReads('document.generate');
+        if(data.generated){await invalidatePageReads('document.generate');markNavigationWrite('document.openPdf',data);flushNavigationRefresh();}
       }
       await persistPageReads(changed);
     }
@@ -367,12 +355,156 @@ async function bootstrapPages() {
     }
   });
   try {
-    ui.initialDashboard = await rpcCall('ui.bootstrap');
-    ui.identity = ui.initialDashboard.identity;
     await observePageReadAccount(pagesActiveReadAccount());
+    await loadFreshNavigationSnapshot();
     await go('dashboard');
   } catch (error) {
     clearSession();
     loginScreen(error.message,pagesPortalUrl);
+  }
+}
+
+/* Snapshot navigasi: satu baca awal; baca berikutnya hanya setelah mutasi atau Refresh. */
+const navigationActions = new Set(['ui.bootstrap','submission.list','report.list','document.list','master.employeeOptions','master.list']);
+const navigationWrites = new Set(['submission.saveDraft','submission.sendDraft','submission.submit','submission.adjust','submission.lock',
+  'approval.finalize','report.save','report.send','report.return','budget.update','attachment.upload','document.generate','master.activate','master.import']);
+let navigationReady = false, navigationAccount = null, navigationEpoch = 0;
+let navigationRefreshNeeded = false, navigationRefreshRunning = null, navigationManual = false;
+let navigationNotices = {items:[],unread:0,through:null};
+let navigationReadThrough = null;
+let navigationErrors = {}, navigationViewUpdate = null;
+
+function resetNavigationSnapshot() {
+  navigationReady=false; navigationAccount=null; navigationEpoch++;
+  navigationRefreshNeeded=false; navigationReadThrough=null;
+  navigationNotices={items:[],unread:0,through:null};
+  navigationErrors={};navigationViewUpdate=null;
+}
+
+function navigationMenuAction(action) { return navigationActions.has(action); }
+function navigationCached(action,payload={}) {
+  if (!navigationReady || navigationAccount!==pagesActiveReadAccount()) return null;
+  const entry=pagesReadCache.get(pagesReadKey(navigationAccount,action,payload));
+  return entry?.ready ? entry.data : null;
+}
+
+function navigationInstantRoute(route,params={}) {
+  if (!navigationReady || navigationAccount!==pagesActiveReadAccount()) return false;
+  return !params.id && ['dashboard','history','records','personal','report','reportArchive','spkl','master','profile','request'].includes(route);
+}
+
+function navigationPageError(route,params={}) {
+  if(params.id)return null;
+  const section={history:'submissions',records:'submissions',personal:'submissions',report:'reports',reportArchive:'reports',
+    spkl:'documents',request:'employeeOptions'}[route];
+  if(route==='master')return navigationErrors['master:'+(ui.filters.get('master')?.category||'employees')];
+  return navigationErrors[section];
+}
+
+function installNavigationSnapshot(snapshot,account) {
+  if (!snapshot?.dashboard?.identity || !account || account!==pagesActiveReadAccount() || account!==pagesReadAccount)
+    throw Object.assign(new Error('Snapshot menu atau sesi tidak valid.'),{code:'AUTH_REQUIRED'});
+  const entries=[['ui.bootstrap',{},snapshot.dashboard],['submission.list',{all:true},snapshot.submissions],
+    ['document.list',{type:'SPKL'},snapshot.documents]];
+  if (snapshot.dashboard.identity.role!=='KPA') entries.push(['report.list',{},snapshot.reports],['master.employeeOptions',{},snapshot.employeeOptions]);
+  for (const [category,data] of Object.entries(snapshot.masters || {})) entries.push(['master.list',{category,query:''},data]);
+  const changed=[];
+  for (const [action,payload,data] of entries) {
+    const key=pagesReadKey(account,action,payload);
+    setPageEntry(key,action,data);changed.push(key);
+  }
+  navigationReady=true;navigationAccount=account;
+  navigationErrors=snapshot.errors || {};
+  navigationNotices=snapshot.notifications || {items:[],unread:0,through:null};
+  if(navigationReadThrough && navigationNotices.through && navigationNotices.through<=navigationReadThrough) {
+    navigationNotices={...navigationNotices,unread:0,items:navigationNotices.items.map(item=>({...item,baru:false}))};
+  }
+  ui.initialDashboard=null;ui.identity=snapshot.dashboard.identity;ui.budgetEditor=snapshot.dashboard.budgetEditor;
+  persistPageReads(changed).catch(()=>{});
+  if(typeof renderSilemburNotices==='function')renderSilemburNotices();
+}
+
+async function loadFreshNavigationSnapshot() {
+  const account=pagesActiveReadAccount();
+  const before=navigationEpoch;
+  const snapshot=await rpcCall('ui.navigationSnapshot');
+  if(account!==pagesActiveReadAccount() || before!==navigationEpoch) throw Object.assign(new Error('Data atau sesi berubah. Coba Refresh lagi.'),{code:'VERSION_CONFLICT'});
+  // Refresh/reload harus memakai data server, termasuk detail dan dokumen yang mungkin sudah berubah.
+  if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
+  const clearing=clearSilemburPageCache();
+  installNavigationSnapshot(snapshot,account);
+  await clearing;
+  return snapshot;
+}
+
+async function refreshNavigationManually() {
+  navigationManual=true;
+  navigationEpoch++;
+  navigationRefreshNeeded=false;
+  try {
+    if(navigationRefreshRunning) await navigationRefreshRunning;
+    return await loadFreshNavigationSnapshot();
+  } finally {
+    navigationManual=false;
+    flushNavigationRefresh();
+  }
+}
+
+function markNavigationWrite(action,result) {
+  if(!navigationWrites.has(action) && !(action==='document.openPdf' && result?.generated)) return;
+  navigationEpoch++;navigationRefreshNeeded=true;
+}
+
+function flushNavigationRefresh() {
+  if(!navigationReady || !navigationRefreshNeeded || navigationRefreshRunning || navigationManual || pagesWritesPending) return;
+  navigationRefreshNeeded=false;
+  const epoch=navigationEpoch, account=pagesActiveReadAccount();
+  const running=Promise.resolve().then(async()=>{
+    const snapshot=await rpcCall('ui.navigationSnapshot');
+    if(account!==pagesActiveReadAccount() || account!==navigationAccount) return;
+    if(epoch!==navigationEpoch || pagesWritesPending) {navigationRefreshNeeded=true;return;}
+    installNavigationSnapshot(snapshot,account);
+    navigationViewUpdate={sequence:ui.sequence,route:ui.route};
+    await renderPendingNavigationSnapshot();
+  }).catch(error=>{
+    if(account===pagesActiveReadAccount() && ui.identity) showNotice('Data terakhir masih tersedia. Gunakan Refresh jika pembaruan belum tampil.');
+  }).finally(()=>{
+    if(navigationRefreshRunning===running)navigationRefreshRunning=null;
+    if(navigationRefreshNeeded)flushNavigationRefresh();
+  });
+  navigationRefreshRunning=running;
+}
+
+async function renderPendingNavigationSnapshot() {
+  const pending=navigationViewUpdate;
+  if(!pending || !ui.identity)return;
+  if(ui.sequence!==pending.sequence || ui.route!==pending.route || ui.params?.id ||
+    !['dashboard','history','records','personal','report','reportArchive','spkl','master'].includes(ui.route)) {
+    navigationViewUpdate=null;return;
+  }
+  if(ui.draftGuard?.form.isConnected || document.querySelector('dialog[open]') ||
+    document.activeElement?.matches('#page input,#page textarea,#page select'))return;
+  navigationViewUpdate=null;
+  await go(ui.route,ui.params,{keepScroll:true,preserveContent:true,silent:true});
+}
+
+document.addEventListener('close',()=>{queueMicrotask(()=>renderPendingNavigationSnapshot().catch(()=>{}));},true);
+
+async function markSilemburNoticesRead() {
+  const feed=navigationNotices;
+  if(!feed.unread || !feed.through) return;
+  const account=pagesActiveReadAccount();
+  const before=navigationReadThrough;
+  navigationReadThrough=feed.through;
+  navigationNotices={...feed,unread:0,items:feed.items.map(item=>({...item,baru:false}))};
+  renderSilemburNotices();
+  try {await rpcCall('notification.read',{through:feed.through});}
+  catch(error){
+    if(account===pagesActiveReadAccount() && navigationReadThrough===feed.through) {
+      navigationReadThrough=before;
+      if(navigationNotices.through===feed.through)navigationNotices=feed;
+      renderSilemburNotices();
+      showNotice('Status notifikasi belum tersimpan. Buka notifikasi untuk mencoba lagi.');
+    }
   }
 }

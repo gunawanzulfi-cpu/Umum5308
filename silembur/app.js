@@ -561,6 +561,7 @@ function shell(route) {
   const links = roleRoutes[role] || [];
   app.innerHTML = `<a class="skip" href="#page">Lewati ke konten</a><div class="shell"><div class="workspace"><header class="topbar">
     <div class="breadcrumb"><span>SILEMBUR</span><span>${titles[route]}</span></div><div class="top-tools">
+    ${silemburNotificationMenu()}
     <button type="button" class="button quiet topbar-refresh" data-refresh-page aria-label="Refresh" title="Refresh">${icon('refresh')}<span>Refresh</span></button>
     ${ui.portalLoginUrl ? `<button type="button" class="button quiet portal-return" data-return-portal aria-label="Kembali ke Portal" title="Kembali ke Portal">${icon('grid')}<span>Kembali ke Portal</span></button>` : ''}
     <details class="profile-menu"><summary class="profile button quiet" aria-label="Menu profil"><span class="avatar" aria-hidden="true">${esc(initials)}</span><span><strong>${esc(ui.identity.name ?? roleTitle())}</strong><small>${esc(roleTitle())}</small></span><span class="profile-menu-arrow" aria-hidden="true">⌄</span></summary>
@@ -571,16 +572,17 @@ function shell(route) {
     <main class="screen" data-view="${route}" id="page" tabindex="-1"></main></div></div>`;
   app.querySelector('.skip').addEventListener('click',event => {event.preventDefault(); app.querySelector('main').focus();});
   app.querySelector('[data-refresh-page]').addEventListener('click',async event => {
+    const button = event.currentTarget;
     if(!await permitLeaveDraft())return;
     ui.draftGuard=null;
-    const button = event.currentTarget;
     const label = button.innerHTML;
     button.disabled = true;
     button.innerHTML = `<span class="local-refresh-spin">${icon('refresh')}</span><span>Memuat…</span>`;
     try {
-      if (typeof clearSilemburPageCache === 'function') await clearSilemburPageCache();
-      await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
-    } finally {button.disabled = false;button.innerHTML = label;}
+      await refreshNavigationManually();
+      await go(ui.route,ui.params,{keepScroll:true,preserveContent:true,silent:true});
+    } catch(error) {showNotice(error.message||'Refresh gagal. Data sebelumnya masih tersedia.');}
+    finally {button.disabled = false;button.innerHTML = label;}
   });
   app.querySelector('[data-return-portal]')?.addEventListener('click',async () => {
     if (!await confirmation('Kembali ke Portal?','Anda akan meninggalkan halaman SILEMBUR. Sesi Portal tetap aktif.','Kembali ke Portal')) return;
@@ -606,6 +608,7 @@ function shell(route) {
     if (event.key === 'Escape' && profile.open) {profile.open = false;profile.querySelector('summary')?.focus();}
   });
   upgradeVisualShell(route);
+  bindSilemburNotices();
   if (typeof window !== 'undefined') window.SilemburTheme?.sync(app);
 }
 
@@ -644,27 +647,35 @@ async function go(route, params = {}, options = {}) {
   const epoch = ++ui.sequence;
   const rebuild = route !== ui.route || !app.querySelector('#page');
   ui.route = route; ui.params = params;
+  if(options.notificationReportId)ui.filters.delete('report');
+  const instant=navigationInstantRoute(route,params);
   if (rebuild) shell(route);
   else app.querySelector('.profile-menu')?.removeAttribute('open');
   const root = app.querySelector('#page');
   root.setAttribute('aria-busy','true');
   const preserveContent = options.preserveContent === true && root.querySelector('.screen-footer');
   root.querySelector('[data-route-progress]')?.remove();
-  if (preserveContent) {
+  if (!instant && !options.silent && preserveContent) {
     root.insertAdjacentHTML('afterbegin','<p class="muted" role="status" data-route-progress><span class="flow-spinner" aria-hidden="true"></span> Memperbarui data…</p>');
-  } else {
+  } else if(!instant && !options.silent) {
     root.innerHTML = `${heading(titles[route])}<section class="panel loading-block" role="status"><p class="inline-loading"><span class="silembur-spinner small" aria-hidden="true"></span>Sedang memuat data…</p><span class="skeleton"></span><span class="skeleton" style="width:70%"></span></section>`;
   }
   ui.pageLoadTiming = {route,status:'loading',browserMs:0};
   renderRpcMonitor();
   if (!options.keepScroll) scrollTo(0,0);
   try {
-    const page = await pages[route](params);
+    const menuError=navigationPageError(route,params);
+    const page=menuError ? {html:heading(titles[route])+errorHtml(menuError)+'<p class="retry-row"><button type="button" class="button" data-retry-navigation>Refresh</button></p>',
+      bind(root){root.querySelector('[data-retry-navigation]').addEventListener('click',()=>app.querySelector('[data-refresh-page]').click());}} : await pages[route](params);
     if (epoch !== ui.sequence) return;
     root.innerHTML = `${page.html}<footer class="screen-footer"><span>BPS Kabupaten Lembata</span><span>Waktu Indonesia Tengah</span></footer>`;
     page.bind?.(root);
     enhanceVisualPanels(root);
     animateLocalDashboard(root);
+    if(options.notificationReportId) {
+      const match=[...root.querySelectorAll('[data-report-group]')].find(node=>node.dataset.reportGroup===options.notificationReportId);
+      if(match){const row=match.closest('tr')||match;row.setAttribute('data-notification-highlight','');row.scrollIntoView({block:'center'});match.querySelector('button:not(:disabled)')?.focus({preventScroll:true});}
+    }
     document.querySelector('#live').textContent = `${titles[route]} dimuat`;
   } catch (error) {
     if (epoch !== ui.sequence) return;
@@ -1082,7 +1093,9 @@ const columnLabels = {nama:'Nama pegawai', jenis_pegawai:'Jenis ASN', golongan:'
   last_login_at:'Login terakhir', version:'Versi', referensi:'Referensi', tanggal:'Tanggal', role:'Peran', username:'Nama pengguna', status:'Status'};
 async function masterPage(route) {
   const f = filters(route,{category:route === 'accounts' ? 'accounts' : 'employees', query:''});
-  const data = await rpcCall('master.list',{category:f.category, query:f.query});
+  const source = await rpcCall('master.list',{category:f.category, query:''});
+  const query=f.query.trim().toLowerCase();
+  const data={...source,rows:source.rows.filter(row=>row.some(value=>String(value??'').toLowerCase().includes(query)))};
   const rows = data.rows.map(row => row.map((value,index) => {
     const column = data.columns[index];
     if (column === 'status') return badge(value);
@@ -1098,19 +1111,16 @@ async function masterPage(route) {
 }
 
 async function profilePage() {
-  let media;
-  try { media = await rpcCall('profile.media',{kind:'photo'}); } catch (_) { media = {enabled:false}; }
-  const image = (value,label) => /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(value || '') ?
+  const image=(value,label)=>/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(value||'') ?
     `<img src="${esc(value)}" height="80" alt="${esc(label)}" style="max-width:100%;object-fit:contain">` : '<span>Belum tersedia.</span>';
-  return {html: `${heading('Profil','Informasi akun dari sesi Anda.')}${section('Akun aktif', `<dl class="profile-data"><div><dt>Nama</dt><dd>${esc(ui.identity.name ?? '—')}</dd></div><div><dt>Peran</dt><dd>${esc(roleTitle())}</dd></div><div><dt>Tahun anggaran</dt><dd>${esc(ui.identity.fiscalYear)}</dd></div></dl>`)}
-    ${section('Media profil Portal',media.enabled ? `<div class="stack">${image(media.photo,'Foto profil')}<button type="button" class="button" data-show-signature>Lihat tanda tangan saya</button><div data-signature></div></div>` : '<p class="muted">Media profil Portal belum tersedia.</p>')}`,
-    bind(root) {
-      root.querySelector('[data-show-signature]')?.addEventListener('click',async () => {
-        const target=root.querySelector('[data-signature]');
-        try { target.innerHTML=image((await rpcCall('profile.media',{kind:'signature'})).signature,'Tanda tangan saya'); }
-        catch (error) { target.innerHTML=errorHtml(error); }
-      });
-    }};
+  const html=heading('Profil','Informasi akun dari sesi Anda.')+section('Akun aktif',`<dl class="profile-data"><div><dt>Nama</dt><dd>${esc(ui.identity.name ?? '—')}</dd></div><div><dt>Peran</dt><dd>${esc(roleTitle())}</dd></div><div><dt>Tahun anggaran</dt><dd>${esc(ui.identity.fiscalYear)}</dd></div></dl>`)+
+    section('Media profil Portal','<div class="stack"><div><button type="button" class="button" data-profile-media="photo">Lihat foto profil</button><div data-profile-result="photo"></div></div><div><button type="button" class="button" data-profile-media="signature">Lihat tanda tangan saya</button><div data-profile-result="signature"></div></div></div>');
+  return {html,bind(root){root.querySelectorAll('[data-profile-media]').forEach(button=>button.addEventListener('click',async()=>{
+    const kind=button.dataset.profileMedia,target=root.querySelector('[data-profile-result="'+kind+'"]');
+    button.disabled=true;
+    try {const media=await rpcCall('profile.media',{kind});target.innerHTML=media.enabled===false?'<p class="muted">Media profil Portal belum tersedia.</p>':image(media[kind],kind==='photo'?'Foto profil':'Tanda tangan saya');}
+    catch(error){target.innerHTML=errorHtml(error);}finally{button.disabled=false;}
+  }));}};
 }
 
 const pages = {dashboard:dashboardPage, request:params => draftPage(params.id), report:reportPage,
@@ -1474,7 +1484,8 @@ async function draftPage(id) {
   const teams = ui.identity.teams;
   if (!teams.length) return {html:heading('Pengajuan Lembur') + blank('Tim belum tersedia','Isi nama tim pada kolom tim di tab Users CORE.')};
   const list = ui.identity.role === 'ADMIN' ? 'records' : 'history';
-  const initialRows = (record ? record.original : [{}]).map(row => draftRow(loaded?.employees || [],row)).join('');
+  const initialEmployees=loaded?.employees || navigationCached('master.employeeOptions') || [];
+  const initialRows = (record ? record.original : [{}]).map(row => draftRow(initialEmployees,row)).join('');
   return {html:`${heading('Pengajuan Lembur','Isi kegiatan, peserta, tanggal, dan durasi lembur.',routeButton(list,'Daftar pengajuan'))}
     <form class="flow-layout compact-request" data-draft novalidate><div class="stack flow-workspace">${section('Informasi kegiatan',`<div class="stack"><p class="visual-required-note"><span class="draft-required" aria-hidden="true">*</span> Wajib diisi.</p><div class="field-grid">
     ${draftRequired('Tim kegiatan',`<select name="teamId" required>${option('','Pilih tim',record?.teamId)}${teams.map(team => option(team.id,team.name,record?.teamId)).join('')}</select>`)}
@@ -1489,7 +1500,7 @@ async function draftPage(id) {
       const form = root.querySelector('[data-draft]');
       const host = form.querySelector('[data-rows]');
       const loading = form.querySelector('[data-employee-status]');
-      let employees = loaded?.employees || [];
+      let employees = initialEmployees;
       let current = record ? {submissionId:id,version:record.version} : null;
       const snapshot=()=>JSON.stringify({teamId:form.elements.teamId.value,judul:form.elements.judul.value,rows:[...host.querySelectorAll('.draft-row')].map(rowData)});
       let baseline=snapshot();ui.draftGuard={form,dirty:()=>baseline!==snapshot()};
@@ -1533,7 +1544,7 @@ async function draftPage(id) {
       };
       setAvailability();
       syncDraft(form);
-      if (!loaded) loadParticipants();
+      if (!loaded && !navigationReady) loadParticipants();
       else if (!ready()) participantsUnavailable('Belum ada peserta aktif di CORE.');
       form.addEventListener('input',event => {
         const target = event.target;
@@ -2147,5 +2158,63 @@ function submissionListPayload(route,f) {
 }
 
 
+
+/* Lonceng notifikasi memakai snapshot yang sudah ada di browser. */
+function silemburNotificationMenu() {
+  return `<details class="silembur-notifications"><summary class="button quiet notification-trigger" aria-label="Notifikasi" title="Notifikasi">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg>
+    <span class="notification-count" hidden></span></summary><div class="silembur-notification-panel"><h2>Notifikasi</h2><ul class="silembur-notification-list"></ul></div></details>`;
+}
+
+function renderSilemburNotices() {
+  const menu=app.querySelector('.silembur-notifications');
+  if(!menu)return;
+  const count=menu.querySelector('.notification-count');
+  const unread=navigationNotices.unread;
+  count.hidden=!unread; count.textContent=unread>99?'99+':String(unread);
+  menu.querySelector('summary').setAttribute('aria-label',unread?'Notifikasi · '+unread+' belum dibaca':'Notifikasi');
+  const list=menu.querySelector('.silembur-notification-list');
+  const entries=navigationNotices.items.map(item=>`<li><button type="button" class="notification-item${item.baru?' unread':''}" data-notification-id="${esc(item.id)}">
+    <strong>${esc(item.teks)}</strong><span>${esc(item.judul)}</span><small>${esc(dateLabel(item.waktu))} · ${esc(new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Makassar'}).format(new Date(item.waktu)))} WITA</small></button></li>`).join('') || '<li class="notification-empty">Belum ada notifikasi.</li>';
+  list.innerHTML=navigationErrors.notifications || navigationErrors.submissions || navigationErrors.reports ?
+    '<li class="notification-empty">Sebagian notifikasi belum tersedia. Gunakan Refresh.</li>'+entries : entries;
+}
+
+function bindSilemburNotices() {
+  const menu=app.querySelector('.silembur-notifications');
+  if(!menu)return;
+  renderSilemburNotices();
+  menu.addEventListener('toggle',()=>{
+    if(menu.open){app.querySelector('.profile-menu')?.removeAttribute('open');markSilemburNoticesRead();}
+  });
+  app.querySelector('.profile-menu')?.addEventListener('toggle',event=>{if(event.currentTarget.open)menu.open=false;});
+  menu.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&menu.open){event.preventDefault();menu.open=false;menu.querySelector('summary').focus();}
+  });
+  menu.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-notification-id]');
+    if(!button)return;
+    const item=navigationNotices.items.find(row=>row.id===button.dataset.notificationId);
+    if(!item)return;
+    menu.open=false;
+    if(item.jenis==='pengajuan') {
+      const route=ui.identity.role==='PEGAWAI'?'history':'records';
+      await go(route,{});
+      if(ui.route!==route || ui.params?.id)return;
+      const root=app.querySelector('#page');
+      if(!root)return;
+      const trigger=document.createElement('button');
+      trigger.dataset.id=item.submissionId;
+      await openVisualDetail(root,route,trigger);
+    } else if(item.jenis==='laporan') {
+      await go('report',{}, {notificationReportId:item.reportId,keepScroll:true});
+    }
+  });
+}
+
+document.addEventListener('pointerdown',event=>{
+  const menu=app.querySelector('.silembur-notifications[open]');
+  if(menu&&!menu.contains(event.target))menu.open=false;
+});
 
 bootstrapPages();

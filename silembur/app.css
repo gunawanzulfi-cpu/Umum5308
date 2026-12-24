@@ -2030,3 +2030,26 @@ dialog::backdrop,.flow-dialog::backdrop { background:#102d4c78;backdrop-filter:b
 .report-signature-toggle span:after{content:'';position:absolute;width:15px;height:15px;top:2.5px;left:3px;border-radius:50%;background:white;transition:transform .18s}
 .report-signature-toggle input:checked+span{background:var(--primary)}.report-signature-toggle input:checked+span:after{transform:translateX(15px)}.report-signature-toggle input:focus-visible+span{outline:2px solid var(--primary);outline-offset:3px}
 @media(max-width:900px){.workspace .table-wrap[aria-label="Laporan per SPKL"] table,.workspace .table-wrap[aria-label="Laporan per SPKL"] tbody{display:block}.workspace .table-wrap[aria-label="Laporan per SPKL"] thead,.workspace .table-wrap[aria-label="Laporan per SPKL"] colgroup{display:none}.workspace .table-wrap[aria-label="Laporan per SPKL"] tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:7px;border-bottom:1px solid var(--border)}.workspace .table-wrap[aria-label="Laporan per SPKL"] td{height:auto;display:flex;flex-direction:column;gap:3px;text-align:left!important;border:0}.workspace .table-wrap[aria-label="Laporan per SPKL"] td::before{content:attr(data-label);font-size:11px;color:var(--muted);font-weight:600}.workspace .table-wrap[aria-label="Laporan per SPKL"] td:last-child{grid-column:1/-1}.workspace .table-wrap[aria-label="Laporan per SPKL"] .report-actions{justify-content:flex-start}.workspace .table-wrap[aria-label="Laporan per SPKL"] .report-icon-action{min-width:44px;min-height:44px}.report-signature-toggles{grid-template-columns:1fr}}
+
+/* Lonceng, jumlah belum dibaca, dan daftar notifikasi mengikuti header Revisi 12. */
+.visual-header .silembur-notifications {position:relative;flex:none}
+.visual-header .silembur-notifications summary {position:relative;list-style:none;cursor:pointer;min-width:31px;min-height:30px;padding:4px 6px;color:#fff;border:1px solid #ffffff45;background:transparent}
+.visual-header .silembur-notifications summary::-webkit-details-marker {display:none}
+.visual-header .silembur-notifications summary:hover,.visual-header .silembur-notifications[open] summary {background:#24679e}
+.notification-count {position:absolute;z-index:1;top:-6px;right:-5px;min-width:16px;padding:1px 3px;border-radius:99px;background:#b4283d;color:#fff;font-size:10px;font-weight:700;text-align:center;line-height:1.2}
+.silembur-notification-panel {position:absolute;top:calc(100% + 7px);right:0;width:min(340px,calc(100vw - 24px));padding:0;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;box-shadow:0 9px 24px #152b4840;z-index:40;transform-origin:top right;animation:local-dropdown-in var(--local-popup) var(--local-ease) both}
+.silembur-notification-panel h2 {padding:10px 12px;border-bottom:1px solid var(--border);font-size:14px;color:var(--primary)}
+.silembur-notification-list {list-style:none;margin:0;padding:0;max-height:min(58dvh,390px);overflow:auto;overscroll-behavior:contain}
+.silembur-notification-list li+li {border-top:1px solid var(--border)}
+.notification-item {display:grid;gap:3px;width:100%;padding:10px 12px;text-align:left;background:var(--surface);border:0;color:var(--text);font:inherit;font-size:12px;cursor:pointer}
+.notification-item:is(:hover,:focus-visible),.notification-item.unread {background:var(--blue-tint)}
+.notification-item strong {color:var(--primary);font-size:12px;font-weight:700}
+.notification-item span {overflow-wrap:anywhere}
+.notification-item small {color:var(--muted);font-size:10px}
+.notification-empty {padding:16px 12px;color:var(--muted);font-size:12px}
+[data-notification-highlight] {outline:2px solid var(--primary);outline-offset:-2px;animation:local-list-in 170ms var(--local-ease) both}
+@media(max-width:640px) {
+  .visual-header .silembur-notifications summary {min-width:44px;min-height:44px}
+  .silembur-notification-panel {position:fixed;top:55px;right:8px;left:auto;width:min(340px,calc(100vw - 16px))}
+}
+@media(prefers-reduced-motion:reduce){.silembur-notification-panel,[data-notification-highlight]{animation:none!important}}
