@@ -165,21 +165,36 @@
     return !!(session && session.portal && session.portal.actions.indexOf(action) >= 0);
   }
 
+  function moduleLink(module) {
+    const moduleId = String(module.id ?? module.modul_id ?? module.kode ?? '').trim().toUpperCase();
+    const isSilembur = ['SILEMBUR','LMB'].includes(moduleId) || String(module.nama ?? '').trim().toUpperCase() === 'SILEMBUR';
+    if (isSilembur && settings.silemburLaunchUrl) {
+      try {
+        const launcher = new URL(settings.silemburLaunchUrl);
+        if (launcher.origin === 'https://script.google.com' &&
+          /^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(launcher.pathname) &&
+          !launcher.username && !launcher.password && !launcher.hash) return launcher.href;
+      } catch (_) { /* Follow the normal module route if the launcher has not been configured correctly. */ }
+    }
+    if (!module.url) return '';
+    try {
+      const url = new URL(module.url,location.href);
+      return url.origin === location.origin ? url.pathname + url.search + url.hash : '';
+    } catch (_) { return ''; }
+  }
+
   function renderApps(session) {
     const list = $('apps');
     list.replaceChildren(...session.modules.map(module => {
-      if (!module.url) {
+      const href = moduleLink(module);
+      if (!href) {
         return h('div', { class: 'app-card soon', 'aria-disabled': 'true' },
           h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
-          h('strong', { text: module.nama }), h('span', { class: 'muted', text: 'Segera hadir' }));
+          h('strong', { text: module.nama }));
       }
-      const url = new URL(module.url, location.href);
-      const safe = url.origin === location.origin ? url.pathname + url.search : '#';
-      return h('a', { class: 'app-card', href: safe },
+      return h('a', { class: 'app-card', href },
         h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
-        h('strong', { text: module.nama }),
-        h('span', { class: 'muted', text: module.actions.length ? 'Akses: ' + module.actions.join(', ').replace(/_/g, ' ')
-          : 'Hanya lihat' }));
+        h('strong', { text: module.nama }));
     }));
   }
 
@@ -190,6 +205,7 @@
     $('app').hidden = false;
     $('portal-name').textContent = session.portal && session.portal.nama || 'Portal Terpadu';
     $('who').textContent = session.profile.nama + ' · ' + (ROLE_LABEL[session.profile.role] || session.profile.role);
+    window.PortalProfileMedia?.mount($('portal-account-menu'),$('portal-profile-avatar'));
     document.querySelectorAll('[data-requires]').forEach(tab => { tab.hidden = !allowed(tab.dataset.requires); });
     renderApps(session);
     switchView('apps');
