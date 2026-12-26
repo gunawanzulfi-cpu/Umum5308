@@ -2053,3 +2053,31 @@ dialog::backdrop,.flow-dialog::backdrop { background:#102d4c78;backdrop-filter:b
   .silembur-notification-panel {position:fixed;top:55px;right:8px;left:auto;width:min(340px,calc(100vw - 16px))}
 }
 @media(prefers-reduced-motion:reduce){.silembur-notification-panel,[data-notification-highlight]{animation:none!important}}
+
+.draft-participant {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.75fr);align-items:center;gap:9px;border:1px solid var(--border);border-radius:8px;padding:8px 9px;background:var(--surface-blue)}
+.preview-participant-dates {display:grid;min-width:0;gap:7px}
+.workspace .compact-request .preview-participant-dates .draft-row {min-width:0;margin:0;padding:0;border:0;background:transparent}
+.preview-date-row {display:grid;grid-template-columns:minmax(112px,1.55fr) minmax(50px,.55fr) minmax(68px,.85fr) 67px;align-items:end;gap:7px}
+.preview-holiday {display:grid;justify-items:center;gap:4px;font-size:12px;font-weight:600;white-space:nowrap}
+.preview-holiday-control {display:grid;place-items:center;min-height:31px}
+.preview-holiday input {width:16px;height:16px;margin:0;accent-color:var(--primary)}
+.preview-date-actions {display:flex;justify-content:flex-end;align-items:center;gap:5px}
+.workspace #page .preview-date-actions .preview-icon-button {display:inline-flex;justify-content:center;align-items:center;width:31px;min-width:31px;min-height:31px;padding:0}
+.workspace #page .preview-date-actions .preview-date-add {position:relative;background:#176fb6;border-color:#176fb6;color:#fff}
+.workspace #page .preview-date-actions .preview-date-add:is(:hover,:focus-visible) {background:#0d5c9d;border-color:#0d5c9d;color:#fff}
+.preview-date-add::after {content:attr(aria-label);position:absolute;z-index:3;right:0;bottom:calc(100% + 5px);padding:4px 7px;border-radius:4px;background:#153b5c;color:#fff;font-size:11px;font-weight:600;white-space:nowrap;pointer-events:none;visibility:hidden}
+.preview-date-add:is(:hover,:focus-visible)::after {visibility:visible}
+.preview-duplicate-dates {margin-top:8px;color:var(--danger);font-weight:600;overflow-wrap:anywhere}
+.preview-duplicate-dates:empty {display:none}
+.preview-request-meta {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 10px}
+.preview-request-meta dt {font-size:11px;color:var(--muted)}
+.preview-request-meta dd {margin:3px 0 0;font-weight:650;overflow-wrap:anywhere}
+.preview-report-open {white-space:nowrap}
+@media(max-width:720px) {
+  .draft-participant {grid-template-columns:minmax(0,1fr);gap:6px}
+  .preview-date-row {grid-template-columns:minmax(89px,1.55fr) minmax(46px,.65fr) minmax(54px,.8fr) 77px;gap:5px}
+  .preview-holiday {font-size:11px}
+  .preview-holiday-control {min-height:40px}
+  .workspace #page .preview-date-actions .preview-icon-button {width:36px;min-width:36px;min-height:40px}
+  .preview-request-meta {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
