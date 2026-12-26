@@ -97,8 +97,9 @@ function pagesReadKey(account,action,payload) {
 function makeMemoryEntry(action,data,stale=false) {
   return {action,data,stale,ready:true,promise:Promise.resolve(data)};
 }
-function setPageEntry(key,action,data,stale=false) {
-  pagesReadIndex.set(key,{action,stale,...(action==='document.openPdf'&&data?.documentId?{documentId:data.documentId}:{})});
+function setPageEntry(key,action,data,stale=false,readVersion) {
+  if (action==='report.photos') readVersion=photoReadVersion(data);
+  pagesReadIndex.set(key,{action,stale,...(readVersion ? {readVersion} : {}),...(action==='document.openPdf'&&data?.documentId?{documentId:data.documentId}:{})});
   pagesReadCache.set(key,makeMemoryEntry(action,data,stale));
 }
 function erasePageEntry(key) {
@@ -195,11 +196,22 @@ function patchSubmissionItems(items,result,forDashboard=false,role=null) {
   return list.sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.submissionId).localeCompare(String(b.submissionId)));
 }
 async function invalidatePageReads(action,result) {
-  const affected=affectedPageReads[action],changed=[],removed=[];
+  const reportDecision=['report.send','report.return'].includes(action);
+  const affected=reportDecision ? [...reportReads,'submission.form','submission.get'] : affectedPageReads[action];
+  const changed=[],removed=[];
+  const changedSubmission=result?.submissionId || result?.submission?.submissionId ||
+    (reportDecision ? versionedPageReads?.approvals.get(result?.approvalId) : undefined);
   const submissionChange=['submission.saveDraft','submission.sendDraft','submission.submit'].includes(action);
   const reportChange=['report.save','report.send','report.return'].includes(action);
   for(const [key,info] of [...pagesReadIndex]) {
     if(affected&&!affected.includes(info.action))continue;
+    if (changedSubmission && submissionRead(info.action) &&
+      new Map(JSON.parse(key)[2]).get('submissionId')!==changedSubmission) continue;
+    if (changedSubmission && ['document.openPdf','document.download'].includes(info.action)) {
+      const id=info.documentId || new Map(JSON.parse(key)[2]).get('documentId');
+      const owner=versionedPageReads?.documents.get(id);
+      if (owner && owner!==changedSubmission) continue;
+    }
     const isDashboard=info.action==='ui.bootstrap';
     const canPatchSubmission=submissionChange&&result?.submission&&['submission.list','ui.bootstrap'].includes(info.action);
     const canPatchReport=reportChange&&result?.reportId&&['report.list','ui.bootstrap'].includes(info.action);
@@ -292,7 +304,9 @@ async function pagesTransport(request) {
   if(existing){
     return existing.promise;
   }
-  const entry={action:request.action};
+  const readVersion=submissionRead(request.action) ? versionedPageReads?.submissions.get(request.payload.submissionId)
+    : request.action==='report.photos' ? versionedPageReads?.photos.get(key) : undefined;
+  const entry={action:request.action,readVersion};
   entry.promise=(async()=>{
     const disk=await loadDiskEntry(key);
     if(disk){
@@ -308,7 +322,7 @@ async function pagesTransport(request) {
     const data=await pagesRemoteTransport(request);
     if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
     if(pagesReadCache.get(key)===entry){
-      setPageEntry(key,request.action,data);
+      setPageEntry(key,request.action,data,false,readVersion);
       const changed=[key];
       if(request.action==='document.openPdf'&&data.documentId){
         const fileKey=pagesReadKey(account,'document.download',{documentId:data.documentId});
@@ -332,17 +346,13 @@ let savedNavigationState=null;
 function rememberNavigationSnapshot(snapshot,account) {
   savedNavigationState={format:2,account,marker:pagesSessionMarker,
     notifications:navigationNotices,
-    errors:navigationErrors,submissionDetails:snapshot.submissionDetails || {}};
+    errors:navigationErrors,submissionDetails:snapshot.submissionDetails || {},
+    submissionVersions:snapshot.submissionVersions || {}};
 }
 
 function invalidateNavigationReturn() {
   savedNavigationState=null;
   persistPageReads([],[],null).catch(()=>{});
-}
-
-function navigationReturnAllowed() {
-  const navigation=performance.getEntriesByType('navigation')[0];
-  return navigation?.type==='navigate' || navigation?.type==='back_forward';
 }
 
 async function restoreNavigationForReturn() {
@@ -370,12 +380,14 @@ async function restoreNavigationForReturn() {
     (dashboard.identity.role!=='KPA' && (!Array.isArray(reports) || !Array.isArray(employeeOptions)))) return false;
 
   installNavigationSnapshot({dashboard,submissions,documents,reports,employeeOptions,
-    notifications:saved.notifications,errors:saved.errors,submissionDetails:saved.submissionDetails},account,{restored:true});
+    notifications:saved.notifications,errors:saved.errors,submissionDetails:saved.submissionDetails,
+    submissionVersions:saved.submissionVersions},account,{restored:true});
   return true;
 }
 
 async function startPortalNavigation() {
-  if (navigationReturnAllowed() && await restoreNavigationForReturn()) return 'cache';
+  const type=performance.getEntriesByType('navigation')[0]?.type;
+  if (await restoreNavigationForReturn()) return type==='reload' ? 'reload' : 'cache';
   showDashboardStartup(pagesSession.current()?.profile);
   await loadFreshNavigationSnapshot();
   return 'server';
@@ -420,7 +432,11 @@ async function bootstrapPages() {
     await observePageReadAccount(pagesActiveReadAccount());
     const source=await startPortalNavigation();
     await go('dashboard',{},{animateKpis:source==='server' && performance.getEntriesByType('navigation')[0]?.type!=='reload'});
-    if (source==='server') prepareMasterAfterDashboard();
+    if (source==='reload') {
+      navigationReloadNeeded=true;
+      navigationRefreshNeeded=true;
+      flushNavigationRefresh();
+    } else if (source==='server') prepareMasterAfterDashboard();
   } catch (error) {
     clearSession();
     loginScreen(error.message,pagesPortalUrl);
@@ -432,7 +448,7 @@ const navigationActions = new Set(['ui.bootstrap','submission.list','report.list
 const navigationWrites = new Set(['submission.saveDraft','submission.sendDraft','submission.submit','submission.adjust','submission.lock',
   'approval.finalize','report.save','report.send','report.return','budget.update','attachment.upload','document.generate','master.activate','master.import']);
 let navigationReady = false, navigationAccount = null, navigationEpoch = 0;
-let navigationRefreshNeeded = false, navigationRefreshRunning = null, navigationManual = false;
+let navigationReloadNeeded = false, navigationRefreshNeeded = false, navigationRefreshRunning = null, navigationManual = false;
 let navigationNotices = {items:[],unread:0,through:null};
 let navigationReadThrough = null;
 let navigationErrors = {}, navigationViewUpdate = null;
@@ -440,8 +456,9 @@ let navigationErrors = {}, navigationViewUpdate = null;
 function resetNavigationSnapshot() {
   clearLocalWarmData();
   savedNavigationState=null;
+  versionedPageReads=null;
   navigationReady=false; navigationAccount=null; navigationEpoch++;
-  navigationRefreshNeeded=false; navigationReadThrough=null;
+  navigationReloadNeeded=false; navigationRefreshNeeded=false; navigationReadThrough=null;
   navigationNotices={items:[],unread:0,through:null};
   navigationErrors={};navigationViewUpdate=null;
 }
@@ -471,9 +488,66 @@ function navigationPageError(route,params={}) {
   return navigationErrors[section];
 }
 
-function installNavigationSnapshot(snapshot,account,{restored=false}={}) {
+let versionedPageReads=null;
+
+function photoReadVersion(photos) {
+  return Array.isArray(photos) && photos.every(photo=>photo.attachmentId)
+    ? JSON.stringify(photos.map(photo=>photo.attachmentId).sort()) : undefined;
+}
+
+function snapshotReadVersions(snapshot,account) {
+  const documents=new Map(), approvals=new Map(), archives=new Set(), photos=new Map();
+  for (const row of snapshot.documents || []) {
+    approvals.set(row.approvalId,row.submissionId);
+    if (row.documentId) documents.set(row.documentId,row.submissionId);
+    for (const artifact of row.artifacts || []) documents.set(artifact.documentId,row.submissionId);
+  }
+  for (const group of snapshot.reports || []) {
+    if (group.archive?.attachmentId) archives.add(group.archive.attachmentId);
+    const key=pagesReadKey(account,'report.photos',{approvalId:group.approvalId,employeeId:group.employeeId,version:group.version});
+    photos.set(key,photoReadVersion(group.photos));
+  }
+  const submissions=new Map(Object.entries(snapshot.submissionVersions || {}));
+  return {documents,approvals,archives,photos,submissions};
+}
+
+function submissionRead(action) {
+  return action==='submission.form' || action==='submission.get';
+}
+
+function reconcileSupplementalPageReads(snapshot,account,{restored,renew}) {
+  const versions=snapshotReadVersions(snapshot,account);
+  versionedPageReads=versions;
+  if (restored) return [];
+  const removed=[];
+  for (const [key,entry] of new Map([...pagesReadCache,...pagesReadIndex])) {
+    const {action}=entry;
+    const fields=()=>new Map(JSON.parse(key)[2]);
+    let keep;
+    if (submissionRead(action)) {
+      keep=!!entry.readVersion && entry.readVersion===versions.submissions.get(fields().get('submissionId'));
+    } else if (action==='document.download') {
+      keep=versions.documents.has(fields().get('documentId'));
+    } else if (action==='document.openPdf') {
+      keep=versions.documents.has(entry.documentId);
+    } else if (action==='report.archiveFile') {
+      keep=versions.archives.has(fields().get('attachmentId'));
+    } else if (action==='report.photos') {
+      keep=!!entry.readVersion && entry.readVersion===versions.photos.get(key);
+    } else {
+      keep=!renew || (navigationMenuAction(action) && action!=='master.list');
+    }
+    if (keep) continue;
+    erasePageEntry(key);
+    removed.push(key);
+  }
+  return removed;
+}
+
+function installNavigationSnapshot(snapshot,account,{restored=false,renew=false}={}) {
   if (!snapshot?.dashboard?.identity || !account || account!==pagesActiveReadAccount() || account!==pagesReadAccount)
     throw Object.assign(new Error('Snapshot menu atau sesi tidak valid.'),{code:'AUTH_REQUIRED'});
+  const removed=reconcileSupplementalPageReads(snapshot,account,{restored,renew});
   const entries=[['ui.bootstrap',{},snapshot.dashboard],['submission.list',{all:true},snapshot.submissions],
     ['document.list',{type:'SPKL'},snapshot.documents]];
   if (snapshot.dashboard.identity.role!=='KPA') entries.push(['report.list',{},snapshot.reports],['master.employeeOptions',{},snapshot.employeeOptions]);
@@ -492,7 +566,7 @@ function installNavigationSnapshot(snapshot,account,{restored=false}={}) {
   }
   ui.initialDashboard=null;ui.identity=snapshot.dashboard.identity;ui.budgetEditor=snapshot.dashboard.budgetEditor;
   rememberNavigationSnapshot(snapshot,account);
-  if (!restored) persistPageReads(changed,[],savedNavigationState).catch(()=>{});
+  if (!restored) persistPageReads(changed,removed,savedNavigationState).catch(()=>{});
   if(typeof renderSilemburNotices==='function')renderSilemburNotices();
 }
 
@@ -503,9 +577,7 @@ async function loadFreshNavigationSnapshot() {
   if(account!==pagesActiveReadAccount() || before!==navigationEpoch) throw Object.assign(new Error('Data atau sesi berubah. Coba Refresh lagi.'),{code:'VERSION_CONFLICT'});
   // Refresh/reload harus memakai data server, termasuk detail dan dokumen yang mungkin sudah berubah.
   if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
-  const clearing=clearSilemburPageCache();
-  installNavigationSnapshot(snapshot,account);
-  await clearing;
+  installNavigationSnapshot(snapshot,account,{renew:true});
   return snapshot;
 }
 
@@ -515,7 +587,9 @@ async function refreshNavigationManually() {
   navigationRefreshNeeded=false;
   try {
     if(navigationRefreshRunning) await navigationRefreshRunning;
-    return await loadFreshNavigationSnapshot();
+    const snapshot=await loadFreshNavigationSnapshot();
+    navigationReloadNeeded=false;
+    return snapshot;
   } finally {
     navigationManual=false;
     flushNavigationRefresh();
@@ -536,8 +610,12 @@ function flushNavigationRefresh() {
   const running=Promise.resolve().then(async()=>{
     const snapshot=await rpcCall('ui.navigationSnapshot',{compact:true});
     if(account!==pagesActiveReadAccount() || account!==navigationAccount) return;
-    if(epoch!==navigationEpoch || pagesWritesPending) {navigationRefreshNeeded=true;return;}
-    installNavigationSnapshot(snapshot,account);
+    if(epoch!==navigationEpoch || pagesWritesPending) {
+      if(!navigationManual)navigationRefreshNeeded=true;
+      return;
+    }
+    installNavigationSnapshot(snapshot,account,{renew:navigationReloadNeeded});
+    navigationReloadNeeded=false;
     navigationViewUpdate={sequence:ui.sequence,route:ui.route};
     await renderPendingNavigationSnapshot();
   }).catch(error=>{

@@ -2209,3 +2209,64 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 .startup-panel-lines .startup-line:nth-child(3) {width:48%}
 .visual-detail-content .local-detail-progress {min-height:52px;margin:8px 3px;align-items:center}
 .request-history summary {cursor:pointer;font-weight:650;color:var(--primary);padding:8px 10px}
+
+.visual-detail-dialog {
+  width:min(900px,calc(100% - 24px));
+  max-width:none;
+  max-height:min(740px,84dvh);
+  padding:12px;
+  gap:8px;
+}
+.workspace #page .visual-detail-dialog > .visual-detail-head {
+  margin:0;
+  padding:9px 12px;
+  border-radius:6px;
+}
+.visual-detail-head > div {display:grid;gap:3px;justify-items:start;min-width:0}
+.visual-detail-head h2 {margin:0;overflow-wrap:anywhere}
+.visual-detail-head button {flex-shrink:0}
+.visual-detail-content {padding:0;overscroll-behavior:contain;scrollbar-gutter:stable}
+.compact-request-detail {gap:8px;padding:0 2px 1px 0}
+.compact-request-detail .field {margin-block:0}
+.workspace #page .compact-request-detail .panel-head {
+  min-height:0;
+  padding:8px 10px;
+  border:0;
+  background:var(--surface);
+}
+.workspace #page .compact-request-detail .panel-body {padding:0 10px 9px}
+.compact-request-info {margin:0}
+.compact-request-info > div {
+  display:grid;
+  grid-template-columns:minmax(8.5rem,28%) minmax(0,1fr);
+  align-items:baseline;
+  gap:8px;
+  padding:6px 2px;
+  border-top:1px solid var(--border);
+}
+.compact-request-info dt {color:var(--muted)}
+.compact-request-info dd {margin:0;font-weight:600;overflow-wrap:anywhere;white-space:pre-line}
+.compact-request-schedules {margin-top:6px;display:grid;gap:5px}
+.compact-request-schedules h3 {font-size:inherit;margin:0 0 2px}
+.compact-request-employee {border:1px solid var(--border);border-radius:6px;background:var(--surface-blue)}
+.compact-request-employee summary {padding:6px 8px;cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+.compact-request-employee summary small {margin-inline-start:8px;color:var(--muted);font-weight:400}
+.compact-request-dates {list-style:none;margin:0;padding:0}
+.compact-request-dates li {
+  display:grid;
+  grid-template-columns:minmax(7rem,28%) minmax(0,1fr);
+  gap:8px;
+  padding:5px 8px;
+  border-top:1px solid var(--border);
+}
+.compact-request-actions {margin-top:6px}
+dialog.report-group-dialog {width:min(580px,calc(100% - 24px));max-height:min(720px,calc(100dvh - 28px))}
+.visual-panel-dialog {width:min(860px,94vw);max-height:min(700px,84dvh)}
+.tool-dialog.confirm-dialog {width:min(440px,calc(100% - 24px));max-height:min(260px,calc(100dvh - 24px));overflow:auto}
+.tool-dialog.local-spkl-date {width:min(420px,calc(100% - 24px));max-height:min(320px,calc(100dvh - 24px));overflow:auto}
+.startup-status {margin:0 0 9px;color:var(--primary)}
+@media (max-width:720px) {
+  .visual-detail-dialog {max-height:calc(100dvh - 24px);padding:8px}
+  .compact-request-info > div {grid-template-columns:minmax(6.25rem,37%) minmax(0,1fr);gap:6px}
+  .compact-request-dates li {grid-template-columns:minmax(5.5rem,37%) minmax(0,1fr);gap:6px}
+}

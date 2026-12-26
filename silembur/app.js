@@ -404,7 +404,7 @@ async function whileBusy(form, task, trigger, label = 'Memproses…') {
 }
 function confirmation(title,text,label,tone='primary') {
       const modal=document.createElement('dialog');
-      modal.className='tool-dialog';modal.setAttribute('aria-label',title);
+      modal.className='tool-dialog confirm-dialog';modal.setAttribute('aria-label',title);
       modal.innerHTML='<form method="dialog"><h2>'+esc(title)+'</h2><p>'+esc(text)+'</p><div class="header-actions"><button class="button" value="cancel" autofocus>Batal</button><button class="button '+(tone==='danger'?'danger':'primary')+'" value="yes">'+esc(label)+'</button></div></form>';
       document.body.append(modal);
       return new Promise(resolve=>{
@@ -511,14 +511,13 @@ function shell(route) {
   app.querySelector('.skip').addEventListener('click',event => {event.preventDefault(); app.querySelector('main').focus();});
   app.querySelector('[data-refresh-page]').addEventListener('click',async event => {
     const button = event.currentTarget;
-    if(!await permitLeaveDraft())return;
-    ui.draftGuard=null;
     const label = button.innerHTML;
     button.disabled = true;
-    button.innerHTML = `<span class="local-refresh-spin">${icon('refresh')}</span><span>Memuat…</span>`;
+    button.innerHTML = `<span class="silembur-spinner small" aria-hidden="true"></span><span>Memuat…</span>`;
     try {
       await refreshNavigationManually();
-      await go(ui.route,ui.params,{keepScroll:true,preserveContent:true,silent:true});
+      navigationViewUpdate={sequence:ui.sequence,route:ui.route};
+      await renderPendingNavigationSnapshot();
     } catch(error) {showNotice(error.message||'Refresh gagal. Data sebelumnya masih tersedia.');}
     finally {button.disabled = false;button.innerHTML = label;}
   });
@@ -773,11 +772,10 @@ async function openVisualDetail(root,route,trigger) {
   const account=pagesActiveReadAccount();
   const key=pagesReadKey(account,'submission.form',{submissionId:id,detailOnly:true});
   const cached=localDetailSnapshot.has(id) || pagesReadCache.get(key)?.ready;
-  const summary=navigationCached('submission.list',{all:true})?.items.find(row=>row.submissionId===id);
   const dialog=document.createElement('dialog');
-  dialog.className='visual-detail-dialog';
+  dialog.className='visual-detail-dialog tool-dialog';
   dialog.setAttribute('aria-labelledby','visual-detail-title');
-  dialog.innerHTML=`<header class="visual-detail-head"><h2 id="visual-detail-title">${esc(cached?'Detail pengajuan':summary?.judul || 'Detail pengajuan')}</h2>
+  dialog.innerHTML=`<header class="visual-detail-head"><div><h2 id="visual-detail-title">Detail pengajuan</h2><div data-detail-status hidden></div></div>
     <button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header>
     <div class="visual-detail-content"></div>`;
   root.append(dialog);
@@ -797,11 +795,12 @@ async function openVisualDetail(root,route,trigger) {
         if(['dashboard','history','records','personal'].includes(ui.route))await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
       }});
       if(!current())return;
-      dialog.querySelector('#visual-detail-title').textContent='Detail pengajuan';
-      body.innerHTML=localProcessMarkup({record:page.processRecord,modal:true})+page.html;
+      const status=dialog.querySelector('[data-detail-status]');
+      status.innerHTML=badge(page.processRecord.locked ? 'LOCKED' : page.processRecord.status);
+      status.hidden=false;
+      body.innerHTML=page.html;
       page.bind?.(body);
       dirtyGuard.capture();
-      revealActiveLocalStep(body.querySelector('[data-process-strip]'));
     } catch(error) {
       if(!current())return;
       body.innerHTML=errorHtml(error)+'<p class="retry-row"><button type="button" class="button" data-retry-detail>Coba lagi</button></p>';
@@ -811,7 +810,8 @@ async function openVisualDetail(root,route,trigger) {
     }
   };
   dialog.showModal();
-  await load(!cached);
+  const disk=!cached && pagesReadIndex.get(key)?.stale===false ? await loadDiskEntry(key) : null;
+  if (current()) await load(!cached && !disk);
 }
 
 
@@ -1758,6 +1758,53 @@ async function openDurationAdjustment(route,record,line,refresh = () => go(route
   });
 }
 
+function compactRequestInformation(record,names) {
+  const byEmployee=new Map();
+  for(const row of record.original) {
+    if(!byEmployee.has(row.employeeId))byEmployee.set(row.employeeId,[]);
+    byEmployee.get(row.employeeId).push(row);
+  }
+  const employeeName=id=>names.get(id) ?? id;
+  const dates=[...new Set(record.original.map(row=>row.date).filter(Boolean))].sort();
+  const dateRange=dates.length>1 ? dateLabel(dates[0])+' – '+dateLabel(dates.at(-1)) : dates.length ? dateLabel(dates[0]) : '—';
+  const duration=record.original.length && record.original.every(row=>Number.isFinite(row.durationHours))
+    ? actualHoursText(record.original.reduce((total,row)=>total+row.durationHours,0)) : '—';
+  const single=record.original.length===1 ? record.original[0] : null;
+  const people=byEmployee.size>1 ? byEmployee.size+' pegawai' : byEmployee.size===1 ? employeeName(byEmployee.keys().next().value) : '—';
+  const dayKind=row=>row.holiday===true ? 'Hari libur' : row.holiday===false ? 'Hari kerja' : '';
+  const time=row=>row.start && row.end ? row.start+'–'+row.end+' WITA' : '';
+  const oneDuration=single ? [duration,time(single),dayKind(single)].filter(Boolean).join(' · ') : duration;
+  const fields=[
+    ['Tim kegiatan',teamName(record.teamId)],['Judul kegiatan',record.judul || '—'],
+    ['Diajukan oleh',record.requesterName || '—'],['Pegawai yang terlibat',people],
+    ['Tanggal lembur',dateRange],['Total jam lembur',oneDuration]
+  ];
+  const description=record.uraian?.trim();
+  if(description && description!==record.judul?.trim())fields.push(['Uraian',description]);
+  const rows=fields.map(([title,value])=>'<div><dt>'+esc(title)+'</dt><dd>'+esc(value)+'</dd></div>').join('');
+  const info='<dl class="compact-request-info">'+rows+'</dl>';
+  if(record.original.length<=1)return info;
+
+  const schedules=[...byEmployee].map(([id,lines])=>{
+    const list='<ul class="compact-request-dates">'+lines.sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(row=>{
+      const detail=[actualHoursText(row.durationHours),time(row),dayKind(row)].filter(Boolean).join(' · ');
+      return '<li><strong>'+esc(row.date ? dateLabel(row.date) : '—')+'</strong><span>'+esc(detail)+'</span></li>';
+    }).join('')+'</ul>';
+    if(byEmployee.size===1)return list;
+    const count=new Set(lines.map(row=>row.date).filter(Boolean)).size;
+    return '<details class="compact-request-employee"><summary><span>'+esc(employeeName(id))+'</span><small>'+
+      esc(count ? count+' tanggal' : lines.length+' jadwal')+'</small></summary>'+list+'</details>';
+  }).join('');
+  return info+'<div class="compact-request-schedules"><h3>Rincian jadwal</h3>'+schedules+'</div>';
+}
+
+function renderCompactRequestModal(record,names,titleActions,decisionForm,afterDecision,lock,showHistory) {
+  return '<div class="compact-request-detail stack">'+section('Informasi pengajuan',compactRequestInformation(record,names)+
+    (titleActions ? '<div class="controls compact-request-actions">'+titleActions+'</div>' : ''))+
+    decisionForm+(afterDecision ? section('Keputusan',afterDecision+lock) : '')+
+    localProcessReports(record)+(showHistory ? requestHistoryPanel() : '')+'</div>';
+}
+
 async function requestDetailPage(route,id,options = {}) {
   const {record,employees} = await localDetail(id);
   const names = new Map(employees.map(row => [row.employeeId,row.name]));
@@ -1769,7 +1816,7 @@ async function requestDetailPage(route,id,options = {}) {
   const refresh = options.refresh || (() => go(route,{id}));
   const titleActions = (options.modal ? '' : routeButton(route,'Kembali')) +
     (editableDraft ? routeButton('request','Edit draf','primary',id) : '');
-  const original = table(['Pegawai','Tanggal WITA','Waktu atau durasi','Jenis hari'],record.original.map(row => [
+  const original = options.modal ? '' : table(['Pegawai','Tanggal WITA','Waktu atau durasi','Jenis hari'],record.original.map(row => [
     esc(names.get(row.employeeId) ?? row.employeeId),dateLabel(row.date),row.start&&row.end ? esc(row.start+'–'+row.end+' WITA')+' · '+actualHoursText(row.durationHours) : actualHoursText(row.durationHours),
     row.holiday ? 'Hari libur' : row.holiday === false ? 'Hari kerja' : '—'
   ]),'Rincian pengajuan');
@@ -1792,7 +1839,7 @@ async function requestDetailPage(route,id,options = {}) {
     ['Pegawai yang terlibat',people.join(', ')||'—'],['Rentang tanggal',span]];
   const status=badge(record.locked ? 'LOCKED' : record.status)+(record.uraian && record.uraian !== record.judul ? '<p>'+esc(record.uraian)+'</p>' : '');
   const information=official ? '<dl class="preview-request-meta">'+meta.map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'+status+original : status;
-  return {processRecord:record,html:heading(esc(record.judul),esc(teamName(record.teamId)),titleActions)+`<div class="stack">
+  return {processRecord:record,html:options.modal ? renderCompactRequestModal(record,names,titleActions,decisionForm,afterDecision,lock,record.isRequester || official) : heading(esc(record.judul),esc(teamName(record.teamId)),titleActions)+`<div class="stack">
     ${section('Informasi pengajuan',information)}
     ${decisionForm || (!official ? section('Rincian pengajuan',original) : '')}
     ${afterDecision ? section('Keputusan',afterDecision+lock) : ''}${localProcessReports(record)}${(record.isRequester || official) ? requestHistoryPanel() : ''}</div>`,
@@ -2254,7 +2301,18 @@ const localDetailSnapshot=new Map();
 const localPdfReads=new Map();
 
 function localDetail(id) {
-  return localDetailSnapshot.get(id) ?? rpcCall('submission.form',{submissionId:id,detailOnly:true});
+  const payload={submissionId:id,detailOnly:true};
+  const data=localDetailSnapshot.get(id);
+  if (!data) return rpcCall('submission.form',payload);
+  const account=pagesActiveReadAccount(),version=versionedPageReads?.submissions.get(id);
+  if (account && account===pagesReadAccount && version && !pagesWritesPending) {
+    const key=pagesReadKey(account,'submission.form',payload);
+    if (pagesReadIndex.get(key)?.readVersion!==version) {
+      setPageEntry(key,'submission.form',data,false,version);
+      persistPageReads([key]).catch(()=>{});
+    }
+  }
+  return data;
 }
 
 function clearLocalWarmData() {
@@ -2486,7 +2544,7 @@ function showDashboardStartup(profile) {
   const kpis=labels.map(label=>`<article class="panel startup-kpi"><span>${label}</span><span class="startup-line" aria-hidden="true"></span></article>`).join('');
   const lines='<div class="startup-panel-lines" aria-hidden="true"><span class="startup-line"></span><span class="startup-line"></span><span class="startup-line"></span></div>';
   screen.innerHTML=heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL')+
-    `<p class="sr-only" role="status">Memuat data Dasbor…</p><div class="visual-dashboard compact-dashboard">
+    `<p class="inline-loading startup-status" role="status"><span class="silembur-spinner small" aria-hidden="true"></span> Memuat data Dasbor…</p><div class="visual-dashboard compact-dashboard">
       <div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid">
       <div class="visual-dashboard-main">${section('Daftar Pengajuan',lines)}${section('Monitoring laporan dan dokumentasi',lines)}</div>
       <div class="visual-dashboard-side">${section('Lembur per bulan',lines)}${section('SPKL',lines)}</div></div></div>`;
