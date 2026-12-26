@@ -239,7 +239,7 @@ async function invalidatePageReads(action,result) {
         setPageEntry(key,info.action,data.map(group=>group.reportId===result.reportId?result:group));changed.push(key);continue;
       }
     }
-    if(navigationReady && navigationMenuAction(info.action)) continue;
+    if(navigationReady && navigationMenuAction(info.action) && info.action!=='master.list') continue;
     erasePageEntry(key);removed.push(key);
   }
   // Drop in-flight entries affected by a write as well; old read results may
@@ -330,8 +330,8 @@ const savedNavigationKey='silembur:v3:navigation-return';
 let savedNavigationState=null;
 
 function rememberNavigationSnapshot(snapshot,account) {
-  savedNavigationState={format:1,account,marker:pagesSessionMarker,
-    masterCategories:Object.keys(snapshot.masters || {}),notifications:navigationNotices,
+  savedNavigationState={format:2,account,marker:pagesSessionMarker,
+    notifications:navigationNotices,
     errors:navigationErrors,submissionDetails:snapshot.submissionDetails || {}};
 }
 
@@ -352,34 +352,33 @@ async function restoreNavigationForReturn() {
     marker===pagesSessionMarker && token===pagesSession.current()?.refreshToken;
   if (!account || !marker || !token || !sameSession()) return false;
 
-  const keys=[...pagesReadIndex].filter(([,entry])=>navigationMenuAction(entry.action) && !entry.stale).map(([key])=>key);
+  const keys=[...pagesReadIndex].filter(([,entry])=>navigationMenuAction(entry.action) && entry.action!=='master.list' && !entry.stale).map(([key])=>key);
   const records=await cacheStore('readonly',store=>{
     const reads=[cacheMetaKey,savedNavigationKey,...keys.map(diskKey)].map(key=>store.get(key));
     return {get result(){return reads.map(request=>request.result);}};
   });
   const [meta,saved,...values]=records || [];
   if (!sameSession() || meta?.release!==3 || meta.pending || meta.account!==account || meta.marker!==marker ||
-    saved?.format!==1 || saved.account!==account || saved.marker!==marker || !Array.isArray(saved.masterCategories)) return false;
+    saved?.format!==2 || saved.account!==account || saved.marker!==marker) return false;
 
   const menus=new Map(keys.map((key,index)=>[key,values[index]]));
   const read=(action,payload={})=>menus.get(pagesReadKey(account,action,payload));
   const dashboard=read('ui.bootstrap'),submissions=read('submission.list',{all:true}),documents=read('document.list',{type:'SPKL'});
   const reports=read('report.list'),employeeOptions=read('master.employeeOptions');
-  const masters=Object.fromEntries(saved.masterCategories.map(category=>[category,read('master.list',{category,query:''})]));
-  if (!dashboard?.identity || !Array.isArray(submissions?.items) || !Array.isArray(documents) ||
-    (dashboard.identity.role!=='KPA' && (!Array.isArray(reports) || !Array.isArray(employeeOptions))) ||
-    Object.values(masters).some(value=>value===undefined)) return false;
 
-  installNavigationSnapshot({dashboard,submissions,documents,reports,employeeOptions,masters,
+  if (!dashboard?.identity || !Array.isArray(submissions?.items) || !Array.isArray(documents) ||
+    (dashboard.identity.role!=='KPA' && (!Array.isArray(reports) || !Array.isArray(employeeOptions)))) return false;
+
+  installNavigationSnapshot({dashboard,submissions,documents,reports,employeeOptions,
     notifications:saved.notifications,errors:saved.errors,submissionDetails:saved.submissionDetails},account,{restored:true});
   return true;
 }
 
 async function startPortalNavigation() {
-  if (navigationReturnAllowed() && await restoreNavigationForReturn()) return;
-  const loader=document.querySelector('#app .startup-overlay');
-  if (loader) loader.hidden=false;
+  if (navigationReturnAllowed() && await restoreNavigationForReturn()) return 'cache';
+  showDashboardStartup(pagesSession.current()?.profile);
   await loadFreshNavigationSnapshot();
+  return 'server';
 }
 
 async function bootstrapPages() {
@@ -419,8 +418,9 @@ async function bootstrapPages() {
   });
   try {
     await observePageReadAccount(pagesActiveReadAccount());
-    await startPortalNavigation();
-    await go('dashboard');
+    const source=await startPortalNavigation();
+    await go('dashboard',{},{animateKpis:source==='server' && performance.getEntriesByType('navigation')[0]?.type!=='reload'});
+    if (source==='server') prepareMasterAfterDashboard();
   } catch (error) {
     clearSession();
     loginScreen(error.message,pagesPortalUrl);
@@ -455,7 +455,12 @@ function navigationCached(action,payload={}) {
 
 function navigationInstantRoute(route,params={}) {
   if (!navigationReady || navigationAccount!==pagesActiveReadAccount()) return false;
-  return !params.id && ['dashboard','history','records','personal','report','reportArchive','spkl','master','profile','request'].includes(route);
+  if (route==='master') {
+    const category=ui.filters.get('master')?.category || 'employees';
+    const key=pagesReadKey(navigationAccount,'master.list',{category,query:''});
+    return !!pagesReadCache.get(key)?.ready || pagesReadIndex.get(key)?.stale===false;
+  }
+  return !params.id && ['dashboard','history','records','personal','report','reportArchive','spkl','profile','request'].includes(route);
 }
 
 function navigationPageError(route,params={}) {
@@ -479,7 +484,7 @@ function installNavigationSnapshot(snapshot,account,{restored=false}={}) {
     setPageEntry(key,action,data);changed.push(key);
   }
   navigationReady=true;navigationAccount=account;
-  installLocalWarmData(snapshot,account,!restored);
+  installSubmissionDetails(snapshot);
   navigationErrors=snapshot.errors || {};
   navigationNotices=snapshot.notifications || {items:[],unread:0,through:null};
   if(navigationReadThrough && navigationNotices.through && navigationNotices.through<=navigationReadThrough) {
@@ -494,7 +499,7 @@ function installNavigationSnapshot(snapshot,account,{restored=false}={}) {
 async function loadFreshNavigationSnapshot() {
   const account=pagesActiveReadAccount();
   const before=navigationEpoch;
-  const snapshot=await rpcCall('ui.navigationSnapshot');
+  const snapshot=await rpcCall('ui.navigationSnapshot',{compact:true});
   if(account!==pagesActiveReadAccount() || before!==navigationEpoch) throw Object.assign(new Error('Data atau sesi berubah. Coba Refresh lagi.'),{code:'VERSION_CONFLICT'});
   // Refresh/reload harus memakai data server, termasuk detail dan dokumen yang mungkin sudah berubah.
   if(account!==pagesActiveReadAccount())throw Object.assign(new Error('Sesi Portal berubah.'),{code:'AUTH_REQUIRED'});
@@ -529,7 +534,7 @@ function flushNavigationRefresh() {
   navigationRefreshNeeded=false;
   const epoch=navigationEpoch, account=pagesActiveReadAccount();
   const running=Promise.resolve().then(async()=>{
-    const snapshot=await rpcCall('ui.navigationSnapshot');
+    const snapshot=await rpcCall('ui.navigationSnapshot',{compact:true});
     if(account!==pagesActiveReadAccount() || account!==navigationAccount) return;
     if(epoch!==navigationEpoch || pagesWritesPending) {navigationRefreshNeeded=true;return;}
     installNavigationSnapshot(snapshot,account);

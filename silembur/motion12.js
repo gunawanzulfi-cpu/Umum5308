@@ -1,7 +1,6 @@
 'use strict';
 
 const motionReduced=matchMedia('(prefers-reduced-motion: reduce)');
-const motionKpis=new Map();
 const motionMonitor=new Map();
 let previousNavSelection=null;
 const localEase='cubic-bezier(.2,.75,.25,1)';
@@ -52,16 +51,27 @@ function animateNavSelection(nav){
   previousNavSelection=null;
 }
 
-function animateLocalDashboard(root){
-  for(const card of root.querySelectorAll('.visual-kpi')){
-    const name=card.querySelector('div > span')?.textContent,numberElement=card.querySelector('strong');
-    const target=Number(numberElement?.textContent.replaceAll('.',''));
-    if(!name||!numberElement||!Number.isSafeInteger(target))continue;
-    const old=motionKpis.get(name);motionKpis.set(name,target);
-    if(old===undefined||old===target||motionReduced.matches)continue;
-    const start=performance.now(); numberElement.setAttribute('aria-label',numberElement.textContent);
-    const tick=now=>{if(!numberElement.isConnected)return;const t=Math.min(1,(now-start)/240);numberElement.textContent=new Intl.NumberFormat('id-ID').format(Math.round(old+(target-old)*(1-Math.pow(1-t,3))));if(t<1)requestAnimationFrame(tick);};
-    requestAnimationFrame(tick);
+function animateLocalDashboard(root,animateKpis=false){
+  if(animateKpis && !motionReduced.matches && !document.hidden) {
+    const format=new Intl.NumberFormat('id-ID');
+    for(const element of root.querySelectorAll('.visual-kpi > strong')) {
+      const final=element.textContent.trim(),target=Number(final.replaceAll('.',''));
+      if(!Number.isSafeInteger(target) || target<2 || target>99999) continue;
+      const value=document.createElement('span');
+      value.setAttribute('aria-hidden','true');
+      value.textContent='0';
+      element.setAttribute('aria-label',final);
+      element.replaceChildren(value);
+      const start=performance.now();
+      const tick=now=>{
+        if(!element.isConnected)return;
+        const progress=(document.hidden || motionReduced.matches) ? 1 : Math.min(1,(now-start)/240);
+        value.textContent=format.format(Math.round(target*(1-(1-progress)**3)));
+        if(progress<1)requestAnimationFrame(tick);
+        else {element.textContent=final;element.removeAttribute('aria-label');}
+      };
+      requestAnimationFrame(tick);
+    }
   }
   for(const row of root.querySelectorAll('[aria-label="Monitoring SPKL"] tbody tr')){
     const key=[...row.cells].slice(0,3).map(cell=>cell.textContent.trim()).join('|');

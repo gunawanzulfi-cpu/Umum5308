@@ -52,69 +52,7 @@ const paths = {grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
 function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="${paths[name] ?? paths.info}"/></svg>`;
 }
-/* Animate UI metrics begin */
-(() => {
-  if (typeof window === 'undefined' || !('IntersectionObserver' in window) || !('MutationObserver' in window)) return;
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const format = new Intl.NumberFormat('id-ID');
-  const running = new Map();
-  const seen = new WeakSet();
-  function finish(element) {
-    const job = running.get(element);
-    if (!job) return;
-    cancelAnimationFrame(job.frame);
-    job.label.textContent = format.format(job.value);
-    running.delete(element);
-  }
-  function play(element) {
-    if (reduced.matches || document.hidden || !element.isConnected) return;
-    const original = element.textContent.trim();
-    if (!/^\d[\d.]*$/.test(original)) return;
-    const value = Number(original.replaceAll('.',''));
-    if (!Number.isSafeInteger(value) || value < 2 || value > 99999) return;
-    const accessible = document.createElement('span');
-    accessible.className = 'sr-only';
-    accessible.textContent = original;
-    const label = document.createElement('span');
-    label.setAttribute('aria-hidden','true');
-    label.textContent = '0';
-    element.replaceChildren(accessible,label);
-    const started = performance.now();
-    const job = {frame:0,label,value};
-    running.set(element,job);
-    function tick(now) {
-      if (!element.isConnected || reduced.matches || document.hidden) { finish(element); return; }
-      const t = Math.min(1,(now-started)/750);
-      label.textContent = format.format(Math.round(value * (1-Math.pow(1-t,3))));
-      if (t < 1) job.frame = requestAnimationFrame(tick);
-      else finish(element);
-    }
-    job.frame = requestAnimationFrame(tick);
-  }
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) if (entry.isIntersecting) {
-      observer.unobserve(entry.target);
-      play(entry.target);
-    }
-  },{threshold:0.2});
-  function discover(node) {
-    if (node.nodeType !== 1) return;
-    const candidates = node.matches('.metric-amount') ? [node] : node.querySelectorAll('.metric-amount');
-    for (const element of candidates) if (!seen.has(element)) {
-      seen.add(element);
-      observer.observe(element);
-    }
-  }
-  discover(document.body);
-  new MutationObserver(records => {
-    for (const record of records) for (const node of record.addedNodes) discover(node);
-    for (const element of running.keys()) if (!element.isConnected) finish(element);
-  }).observe(document.body,{childList:true,subtree:true});
-  const settle = () => { if (reduced.matches || document.hidden) for (const element of running.keys()) finish(element); };
-  reduced.addEventListener('change',settle);
-  document.addEventListener('visibilitychange',settle);
-})();
-/* Animate UI metrics end */
+
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])); }
 function amount(value) { return Number.isSafeInteger(value) ? money.format(value) : '—'; }
 function dateLabel(value) { const time = Date.parse(value); return Number.isFinite(time) ? dates.format(time) : '—'; }
@@ -674,7 +612,7 @@ async function go(route, params = {}, options = {}) {
     page.bind?.(root);
     syncLocalProcessStrip(route,options.processStage,page.processRecord);
     enhanceVisualPanels(root);
-    animateLocalDashboard(root);
+    animateLocalDashboard(root,options.animateKpis===true);
     if(options.notificationReportId) {
       const match=[...root.querySelectorAll('[data-report-group]')].find(node=>node.dataset.reportGroup===options.notificationReportId);
       if(match){const row=match.closest('tr')||match;row.setAttribute('data-notification-highlight','');row.scrollIntoView({block:'center'});match.querySelector('button:not(:disabled)')?.focus({preventScroll:true});}
@@ -831,39 +769,51 @@ function visualRegister(items,route) {
 
 async function openVisualDetail(root,route,trigger) {
   if (root.querySelector('.visual-detail-dialog')) return;
-  const dialog = document.createElement('dialog');
-  dialog.className = 'visual-detail-dialog';
+  const id=trigger.dataset.id;
+  const account=pagesActiveReadAccount();
+  const key=pagesReadKey(account,'submission.form',{submissionId:id,detailOnly:true});
+  const cached=localDetailSnapshot.has(id) || pagesReadCache.get(key)?.ready;
+  const summary=navigationCached('submission.list',{all:true})?.items.find(row=>row.submissionId===id);
+  const dialog=document.createElement('dialog');
+  dialog.className='visual-detail-dialog';
   dialog.setAttribute('aria-labelledby','visual-detail-title');
-  dialog.innerHTML = `<header class="visual-detail-head"><h2 id="visual-detail-title">Detail pengajuan</h2><button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header><div class="visual-detail-content"></div>`;
+  dialog.innerHTML=`<header class="visual-detail-head"><h2 id="visual-detail-title">${esc(cached?'Detail pengajuan':summary?.judul || 'Detail pengajuan')}</h2>
+    <button type="button" class="button small" data-visual-close aria-label="Tutup detail">${icon('x',16)} Tutup</button></header>
+    <div class="visual-detail-content"></div>`;
   root.append(dialog);
-  const dirtyGuard = guardModal(dialog);
-  dialog.addEventListener('close',() => { dialog.remove(); if (trigger.isConnected) trigger.focus({preventScroll:true}); },{once:true});
+  const dirtyGuard=guardModal(dialog);
+  dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
   const sequence=ui.sequence;
-  const body = dialog.querySelector('.visual-detail-content');
-  const id = trigger.dataset.id;
-  try {
-    if (typeof durationRows === 'function') {
-      const page = await requestDetailPage(route,id,{modal:true,refresh:async () => {
-        if (dialog.open) dialog.close();
-        if (['dashboard','history','records','personal'].includes(ui.route)) await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
-      }});
-      if (sequence!==ui.sequence || !dialog.isConnected) {dialog.remove();return;}
-      body.innerHTML = localProcessMarkup({record:page.processRecord,modal:true}) + page.html;
-      dialog.showModal();
-      page.bind?.(body); dirtyGuard.capture();
-      revealActiveLocalStep(body.querySelector('[data-process-strip]'));
-    } else {
-      const {record,employees} = await rpcCall('submission.form',{submissionId:id});
-      if (sequence!==ui.sequence || !dialog.isConnected) {dialog.remove();return;}
-      dialog.showModal();
-      const names = new Map(employees.map(row => [row.employeeId,row.name]));
-      body.innerHTML = heading(esc(record.judul),esc(teamName(record.teamId)))+section('Status pengajuan',badge(record.status))+detailPanels(record,names);
+  const body=dialog.querySelector('.visual-detail-content');
+  const current=()=>dialog.open && dialog.isConnected && sequence===ui.sequence && account===pagesActiveReadAccount();
+  const load=async(showStatus)=>{
+    if(showStatus) {
+      body.setAttribute('aria-busy','true');
+      body.innerHTML='<p class="inline-loading local-detail-progress" role="status"><span class="silembur-spinner small" aria-hidden="true"></span> Memuat rincian…</p>';
     }
-  } catch (error) {
-    dialog.remove();
-    if(sequence===ui.sequence)showNotice(error.message || 'Detail pengajuan belum tersedia.');
-  }
+    try {
+      const page=await requestDetailPage(route,id,{modal:true,refresh:async()=>{
+        if(dialog.open)dialog.close();
+        if(['dashboard','history','records','personal'].includes(ui.route))await go(ui.route,ui.params,{keepScroll:true,preserveContent:true});
+      }});
+      if(!current())return;
+      dialog.querySelector('#visual-detail-title').textContent='Detail pengajuan';
+      body.innerHTML=localProcessMarkup({record:page.processRecord,modal:true})+page.html;
+      page.bind?.(body);
+      dirtyGuard.capture();
+      revealActiveLocalStep(body.querySelector('[data-process-strip]'));
+    } catch(error) {
+      if(!current())return;
+      body.innerHTML=errorHtml(error)+'<p class="retry-row"><button type="button" class="button" data-retry-detail>Coba lagi</button></p>';
+      body.querySelector('[data-retry-detail]').addEventListener('click',()=>load(true),{once:true});
+    } finally {
+      if(current())body.removeAttribute('aria-busy');
+    }
+  };
+  dialog.showModal();
+  await load(!cached);
 }
+
 
 function bindVisualRegister(root,items,route) {
   const register = root.querySelector('[data-visual-register]');
@@ -1845,8 +1795,9 @@ async function requestDetailPage(route,id,options = {}) {
   return {processRecord:record,html:heading(esc(record.judul),esc(teamName(record.teamId)),titleActions)+`<div class="stack">
     ${section('Informasi pengajuan',information)}
     ${decisionForm || (!official ? section('Rincian pengajuan',original) : '')}
-    ${afterDecision ? section('Keputusan',afterDecision+lock) : ''}${localProcessReports(record)}</div>`,
+    ${afterDecision ? section('Keputusan',afterDecision+lock) : ''}${localProcessReports(record)}${(record.isRequester || official) ? requestHistoryPanel() : ''}</div>`,
     bind(root) {
+      bindRequestHistory(root,id);
       for(const heading of root.querySelectorAll('.panel-head h2')) {
         if(heading.textContent==='Informasi pengajuan') heading.closest('.panel').dataset.processTarget='request';
         if(heading.textContent==='Keputusan') heading.closest('.panel').dataset.processTarget='approval';
@@ -2330,22 +2281,9 @@ function openSavedReportPdf(group) {
     : reportGroupPreview(group));
 }
 
-function installLocalWarmData(snapshot,account,warm=true) {
+function installSubmissionDetails(snapshot) {
   clearLocalWarmData();
   for (const [id,data] of Object.entries(snapshot.submissionDetails || {})) localDetailSnapshot.set(id,data);
-  if (!warm) return;
-  const epoch=navigationEpoch;
-  const current=()=>account===pagesActiveReadAccount()&&epoch===navigationEpoch;
-  if (navigator.connection?.saveData) return;
-  const idle=window.requestIdleCallback?.bind(window) || (task=>setTimeout(task,500));
-  idle(async()=>{
-    if (!current() || document.hidden) return;
-    loadSharedPdfEngine().catch(()=>{});
-    const spkl=snapshot.documents?.find(row=>row.documentId);
-    const report=snapshot.reports?.find(group=>group.archive);
-    if (spkl) await loadSpklPdf({...spkl}).catch(()=>{});
-    if (report && current()) await openSavedReportPdf(report).catch(()=>{});
-  });
 }
 
 function requestSpklPrintDate(expected) {
@@ -2534,5 +2472,67 @@ app.addEventListener('click',event=>{
   if (key==='work') {go(roleRoutes[ui.identity.role].includes('report')?'report':'spkl',{},{processStage:'work'});return;}
   if (key==='spkl' || key==='report') go(key);
 });
+
+function showDashboardStartup(profile) {
+  const role=String(profile?.role || '').toUpperCase();
+  const previous=ui.identity;
+  ui.identity={role:roleRoutes[role]?role:'PEGAWAI',name:profile?.nama || profile?.name || profile?.username || 'SILEMBUR'};
+  try {shell('dashboard');} finally {ui.identity=previous;}
+  for(const menu of app.querySelectorAll('.topbar,[data-process-strip]'))menu.inert=true;
+  const screen=app.querySelector('#page');
+  screen.setAttribute('aria-busy','true');
+  screen.dataset.startupDashboard='';
+  const labels=['Pengajuan','Menunggu keputusan','Disetujui','Laporan belum terkirim','Laporan Terkirim'];
+  const kpis=labels.map(label=>`<article class="panel startup-kpi"><span>${label}</span><span class="startup-line" aria-hidden="true"></span></article>`).join('');
+  const lines='<div class="startup-panel-lines" aria-hidden="true"><span class="startup-line"></span><span class="startup-line"></span><span class="startup-line"></span></div>';
+  screen.innerHTML=heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL')+
+    `<p class="sr-only" role="status">Memuat data Dasbor…</p><div class="visual-dashboard compact-dashboard">
+      <div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid">
+      <div class="visual-dashboard-main">${section('Daftar Pengajuan',lines)}${section('Monitoring laporan dan dokumentasi',lines)}</div>
+      <div class="visual-dashboard-side">${section('Lembur per bulan',lines)}${section('SPKL',lines)}</div></div></div>`;
+}
+
+function prepareMasterAfterDashboard() {
+  if(ui.identity?.role!=='ADMIN' || navigator.connection?.saveData)return;
+  const account=pagesActiveReadAccount(),epoch=navigationEpoch;
+  const idle=window.requestIdleCallback?.bind(window) || (task=>setTimeout(task,500));
+  idle(()=>{
+    if(document.hidden || ui.route!=='dashboard' || ui.rpcActive || account!==pagesActiveReadAccount() || epoch!==navigationEpoch)return;
+    rpcCall('master.list',{category:'employees',query:''}).catch(()=>{});
+  });
+}
+
+function requestHistoryPanel() {
+  return '<details class="panel request-history" data-request-history><summary>Riwayat perubahan</summary><div class="panel-body" data-history-body></div></details>';
+}
+
+function bindRequestHistory(root,id) {
+  const panel=root.querySelector('[data-request-history]');
+  if(!panel)return;
+  const body=panel.querySelector('[data-history-body]');
+  let loaded=false,inFlight=false;
+  async function load() {
+    if(!panel.open || loaded || inFlight)return;
+    inFlight=true;
+    body.setAttribute('aria-busy','true');
+    body.innerHTML='<p class="muted" role="status">Memuat riwayat…</p>';
+    try {
+      const record=await rpcCall('submission.get',{submissionId:id});
+      if(!body.isConnected)return;
+      body.innerHTML=table(['Versi','Revisi','Status','Tanggal'],(record.history || []).map(row=>[
+        esc(row.version),esc(row.revision),badge(row.status),dateLabel(row.at)
+      ]),'Riwayat perubahan','Belum ada riwayat perubahan.');
+      loaded=true;
+    } catch(error) {
+      if(!body.isConnected)return;
+      body.innerHTML=errorHtml(error)+'<p class="retry-row"><button type="button" class="button" data-retry-history>Coba lagi</button></p>';
+      body.querySelector('[data-retry-history]').addEventListener('click',load,{once:true});
+    } finally {
+      inFlight=false;
+      if(body.isConnected)body.removeAttribute('aria-busy');
+    }
+  }
+  panel.addEventListener('toggle',load);
+}
 
 bootstrapPages();

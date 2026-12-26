@@ -2200,3 +2200,12 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 @media(max-width:540px) {
   .workspace #page [data-draft] .local-activity-fields {grid-template-columns:minmax(0,1fr)}
 }
+
+.startup-kpi {display:grid;gap:9px;padding:11px;min-height:66px;font-weight:650}
+.startup-line {display:block;height:10px;width:64%;border-radius:4px;background:var(--border)}
+.startup-kpi .startup-line {height:15px;width:min(45%,3rem)}
+.startup-panel-lines {display:grid;gap:12px;margin:7px 0}
+.startup-panel-lines .startup-line:nth-child(2) {width:84%}
+.startup-panel-lines .startup-line:nth-child(3) {width:48%}
+.visual-detail-content .local-detail-progress {min-height:52px;margin:8px 3px;align-items:center}
+.request-history summary {cursor:pointer;font-weight:650;color:var(--primary);padding:8px 10px}
