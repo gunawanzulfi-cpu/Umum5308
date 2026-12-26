@@ -2103,7 +2103,9 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 .local-process {
   --process-surface:#e2edf7;
   --process-divider:#abbfd4;
-  --process-menu-text:#325674;
+  --process-request:#d6e8fa;
+  --process-spkl:#f6ead2;
+  --process-report:#e4e2f4;
   background:var(--process-surface);
   border-bottom:1px solid var(--border);
   min-width:0;
@@ -2120,9 +2122,13 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
   min-width:100%;
   padding:4px 8px;
 }
-.local-process-group {display:grid;justify-items:center;align-content:start;gap:1px;padding:0 8px}
+.local-process-group {display:flex;align-items:center;padding:1px 6px}
+.local-process-group:first-child {border-start-start-radius:7px;border-end-start-radius:7px}
+.local-process-group:last-child {border-start-end-radius:7px;border-end-end-radius:7px}
 .local-process-group + .local-process-group {border-inline-start:1px solid var(--process-divider)}
-.local-process-menu {color:var(--process-menu-text);font-size:9px;font-weight:750;line-height:1.25;letter-spacing:.02em}
+.local-process-group[data-process-menu="Pengajuan"] {background:var(--process-request)}
+.local-process-group[data-process-menu="SPKL"] {background:var(--process-spkl)}
+.local-process-group[data-process-menu="Laporan"] {background:var(--process-report)}
 .local-process ol {
   display:flex;
   align-items:center;
@@ -2166,7 +2172,13 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 .local-process [data-step-state="done"] .local-step {background:var(--green-tint,#e5f4ec);color:var(--success,#176146)}
 .local-process [data-step-state="closed"] .local-step {background:var(--danger-tint,#fbecec);color:var(--danger,#a52538)}
 .local-process-modal {border:1px solid var(--border);border-radius:7px;margin-bottom:9px}
-:root[data-theme="dark"] .local-process {--process-surface:#203449;--process-divider:#536d87;--process-menu-text:#bed8ef}
+:root[data-theme="dark"] .local-process {
+  --process-surface:#203449;
+  --process-divider:#536d87;
+  --process-request:#294865;
+  --process-spkl:#483c2c;
+  --process-report:#383c5c;
+}
 .local-process-reports {padding:8px 10px}
 .local-process-reports summary {cursor:pointer;font-weight:650;color:var(--primary)}
 .local-process-reports ul {display:grid;gap:5px;list-style:none;padding:0;margin:7px 0 0}

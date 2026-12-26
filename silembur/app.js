@@ -588,6 +588,7 @@ function shell(route) {
     if (!await confirmation('Kembali ke Portal?','Anda akan meninggalkan halaman SILEMBUR. Sesi Portal tetap aktif.','Kembali ke Portal')) return;
     if(!await permitLeaveDraft())return;
     ui.draftGuard=null;
+    await cacheQueue;
     navigateTop(ui.portalLoginUrl);
   });
   const logout = app.querySelector('[data-logout]');
@@ -2329,9 +2330,10 @@ function openSavedReportPdf(group) {
     : reportGroupPreview(group));
 }
 
-function installLocalWarmData(snapshot,account) {
+function installLocalWarmData(snapshot,account,warm=true) {
   clearLocalWarmData();
   for (const [id,data] of Object.entries(snapshot.submissionDetails || {})) localDetailSnapshot.set(id,data);
+  if (!warm) return;
   const epoch=navigationEpoch;
   const current=()=>account===pagesActiveReadAccount()&&epoch===navigationEpoch;
   if (navigator.connection?.saveData) return;
@@ -2484,7 +2486,6 @@ function localProcessMarkup({route=ui.route, stage, record, modal=false}={}) {
       : `<span class="local-step"${current}${description?` title="${esc(description)}"`:''}>${contents}${description?`<span class="sr-only"> · ${esc(description)}</span>`:''}</span>`}</li>`];
   }));
   const groups=menus.map(([label,stages])=>`<div class="local-process-group" data-process-menu="${label}">
-    <span class="local-process-menu" aria-hidden="true">${label}</span>
     <ol aria-label="Menu ${label}">${stages.map(key=>steps.get(key)).join('')}</ol></div>`).join('');
   return `<nav class="local-process${modal?' local-process-modal':''}" aria-label="Tahap proses lembur" data-process-strip${modal?' data-modal-process':''}><div class="local-process-track">${groups}</div></nav>`;
 }

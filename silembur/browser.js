@@ -106,7 +106,7 @@ function erasePageEntry(key) {
 }
 // Store only changed entries. The metadata contains small keys and a write-in-progress
 // marker, so a large PDF is never serialized again when another menu is saved.
-function persistPageReads(changed=[],removed=[]) {
+function persistPageReads(changed=[],removed=[],navigationState) {
   if (!pagesReadAccount || !pagesSessionMarker) return Promise.resolve();
   const meta={release:3,reportPreviewFormat,sharedSpklFormat,account:pagesReadAccount,marker:pagesSessionMarker,pending:pagesWritesPending>0,index:[...pagesReadIndex]};
   const values=changed.map(key=>[key,pagesReadCache.get(key)]).filter(([,entry])=>entry?.ready)
@@ -116,6 +116,8 @@ function persistPageReads(changed=[],removed=[]) {
     const saved=await cacheStore('readwrite',store=>{
       for(const key of deletes)store.delete(key);
       for(const [key,data] of values)store.put(data,key);
+      if (navigationState===null) store.delete(savedNavigationKey);
+      else if (navigationState) store.put(navigationState,savedNavigationKey);
       return store.put(meta,cacheMetaKey);
     });
     if(saved===undefined)await cacheStore('readwrite',store=>store.clear());
@@ -169,9 +171,7 @@ async function initializeSilemburPageCache() {
     else obsolete.push(key);
   }
   if(obsolete.length||meta.reportPreviewFormat!==reportPreviewFormat||meta.sharedSpklFormat!==sharedSpklFormat)await persistPageReads([],obsolete);
-  // A cold browser needs just one small dashboard entry. Load the other menus
-  // and document bytes on demand from their independent records.
-  await loadDiskEntry(pagesReadKey(pagesReadAccount,'ui.bootstrap',{}));
+
 }
 async function observePageReadAccount(account,session=pagesSession?.current()) {
   if (pagesReadAccount!==account) {
@@ -326,6 +326,62 @@ async function pagesTransport(request) {
 
 
 
+const savedNavigationKey='silembur:v3:navigation-return';
+let savedNavigationState=null;
+
+function rememberNavigationSnapshot(snapshot,account) {
+  savedNavigationState={format:1,account,marker:pagesSessionMarker,
+    masterCategories:Object.keys(snapshot.masters || {}),notifications:navigationNotices,
+    errors:navigationErrors,submissionDetails:snapshot.submissionDetails || {}};
+}
+
+function invalidateNavigationReturn() {
+  savedNavigationState=null;
+  persistPageReads([],[],null).catch(()=>{});
+}
+
+function navigationReturnAllowed() {
+  const navigation=performance.getEntriesByType('navigation')[0];
+  return navigation?.type==='navigate' || navigation?.type==='back_forward';
+}
+
+async function restoreNavigationForReturn() {
+  const account=pagesReadAccount,marker=pagesSessionMarker;
+  const token=pagesSession.current()?.refreshToken;
+  const sameSession=()=>account===pagesActiveReadAccount() && account===pagesReadAccount &&
+    marker===pagesSessionMarker && token===pagesSession.current()?.refreshToken;
+  if (!account || !marker || !token || !sameSession()) return false;
+
+  const keys=[...pagesReadIndex].filter(([,entry])=>navigationMenuAction(entry.action) && !entry.stale).map(([key])=>key);
+  const records=await cacheStore('readonly',store=>{
+    const reads=[cacheMetaKey,savedNavigationKey,...keys.map(diskKey)].map(key=>store.get(key));
+    return {get result(){return reads.map(request=>request.result);}};
+  });
+  const [meta,saved,...values]=records || [];
+  if (!sameSession() || meta?.release!==3 || meta.pending || meta.account!==account || meta.marker!==marker ||
+    saved?.format!==1 || saved.account!==account || saved.marker!==marker || !Array.isArray(saved.masterCategories)) return false;
+
+  const menus=new Map(keys.map((key,index)=>[key,values[index]]));
+  const read=(action,payload={})=>menus.get(pagesReadKey(account,action,payload));
+  const dashboard=read('ui.bootstrap'),submissions=read('submission.list',{all:true}),documents=read('document.list',{type:'SPKL'});
+  const reports=read('report.list'),employeeOptions=read('master.employeeOptions');
+  const masters=Object.fromEntries(saved.masterCategories.map(category=>[category,read('master.list',{category,query:''})]));
+  if (!dashboard?.identity || !Array.isArray(submissions?.items) || !Array.isArray(documents) ||
+    (dashboard.identity.role!=='KPA' && (!Array.isArray(reports) || !Array.isArray(employeeOptions))) ||
+    Object.values(masters).some(value=>value===undefined)) return false;
+
+  installNavigationSnapshot({dashboard,submissions,documents,reports,employeeOptions,masters,
+    notifications:saved.notifications,errors:saved.errors,submissionDetails:saved.submissionDetails},account,{restored:true});
+  return true;
+}
+
+async function startPortalNavigation() {
+  if (navigationReturnAllowed() && await restoreNavigationForReturn()) return;
+  const loader=document.querySelector('#app .startup-overlay');
+  if (loader) loader.hidden=false;
+  await loadFreshNavigationSnapshot();
+}
+
 async function bootstrapPages() {
   ui.portalLoginUrl = pagesPortalUrl;
   if (!pagesSession) {
@@ -339,13 +395,20 @@ async function bootstrapPages() {
   }
   await initializeSilemburPageCache();
   const pagesAccount = pagesSession.current()?.profile?.username;
-  window.addEventListener?.('pageshow',event => {
-    if (!event.persisted || !ui.identity) return;
-    if (!pagesSession.requireLogin()) return;
-    if (pagesSession.current()?.profile?.username !== pagesAccount || pagesSession.current()?.mustChangePassword) {
-      clearSession(); location.replace(pagesPortalUrl); return;
+  window.addEventListener('pagehide',event=>{
+    if (event.persisted && ui.identity) app.hidden=true;
+  });
+  window.addEventListener('pageshow',async event=>{
+    if (!event.persisted || !ui.identity || !pagesSession.requireLogin()) return;
+    const session=pagesSession.current();
+    const account=pagesActiveReadAccount();
+    const marker=await sessionCacheMarker(session).catch(()=>null);
+    if (!account || account!==pagesReadAccount || !marker || marker!==pagesSessionMarker ||
+      session?.refreshToken!==pagesSession.current()?.refreshToken || account!==pagesActiveReadAccount()) {
+      location.reload();
+      return;
     }
-    observePageReadAccount(pagesActiveReadAccount());
+    app.hidden=false;
   });
   pagesSession.onChange(session => {
     observePageReadAccount(pagesActiveReadAccount(),session);
@@ -356,7 +419,7 @@ async function bootstrapPages() {
   });
   try {
     await observePageReadAccount(pagesActiveReadAccount());
-    await loadFreshNavigationSnapshot();
+    await startPortalNavigation();
     await go('dashboard');
   } catch (error) {
     clearSession();
@@ -376,6 +439,7 @@ let navigationErrors = {}, navigationViewUpdate = null;
 
 function resetNavigationSnapshot() {
   clearLocalWarmData();
+  savedNavigationState=null;
   navigationReady=false; navigationAccount=null; navigationEpoch++;
   navigationRefreshNeeded=false; navigationReadThrough=null;
   navigationNotices={items:[],unread:0,through:null};
@@ -402,7 +466,7 @@ function navigationPageError(route,params={}) {
   return navigationErrors[section];
 }
 
-function installNavigationSnapshot(snapshot,account) {
+function installNavigationSnapshot(snapshot,account,{restored=false}={}) {
   if (!snapshot?.dashboard?.identity || !account || account!==pagesActiveReadAccount() || account!==pagesReadAccount)
     throw Object.assign(new Error('Snapshot menu atau sesi tidak valid.'),{code:'AUTH_REQUIRED'});
   const entries=[['ui.bootstrap',{},snapshot.dashboard],['submission.list',{all:true},snapshot.submissions],
@@ -415,14 +479,15 @@ function installNavigationSnapshot(snapshot,account) {
     setPageEntry(key,action,data);changed.push(key);
   }
   navigationReady=true;navigationAccount=account;
-  installLocalWarmData(snapshot,account);
+  installLocalWarmData(snapshot,account,!restored);
   navigationErrors=snapshot.errors || {};
   navigationNotices=snapshot.notifications || {items:[],unread:0,through:null};
   if(navigationReadThrough && navigationNotices.through && navigationNotices.through<=navigationReadThrough) {
     navigationNotices={...navigationNotices,unread:0,items:navigationNotices.items.map(item=>({...item,baru:false}))};
   }
   ui.initialDashboard=null;ui.identity=snapshot.dashboard.identity;ui.budgetEditor=snapshot.dashboard.budgetEditor;
-  persistPageReads(changed).catch(()=>{});
+  rememberNavigationSnapshot(snapshot,account);
+  if (!restored) persistPageReads(changed,[],savedNavigationState).catch(()=>{});
   if(typeof renderSilemburNotices==='function')renderSilemburNotices();
 }
 
@@ -456,6 +521,7 @@ function markNavigationWrite(action,result) {
   if(!navigationWrites.has(action) && !(action==='document.openPdf' && result?.generated)) return;
   navigationEpoch++;navigationRefreshNeeded=true;
   localDetailSnapshot.clear();
+  invalidateNavigationReturn();
 }
 
 function flushNavigationRefresh() {
@@ -501,7 +567,13 @@ async function markSilemburNoticesRead() {
   navigationReadThrough=feed.through;
   navigationNotices={...feed,unread:0,items:feed.items.map(item=>({...item,baru:false}))};
   renderSilemburNotices();
-  try {await rpcCall('notification.read',{through:feed.through});}
+  try {
+    await rpcCall('notification.read',{through:feed.through});
+    if (savedNavigationState?.account===account && savedNavigationState.marker===pagesSessionMarker && navigationNotices.through===feed.through) {
+      savedNavigationState={...savedNavigationState,notifications:navigationNotices};
+      persistPageReads([],[],savedNavigationState).catch(()=>{});
+    }
+  }
   catch(error){
     if(account===pagesActiveReadAccount() && navigationReadThrough===feed.through) {
       navigationReadThrough=before;
