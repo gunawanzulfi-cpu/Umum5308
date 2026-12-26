@@ -2081,3 +2081,110 @@ dialog::backdrop,.flow-dialog::backdrop { background:#102d4c78;backdrop-filter:b
   .workspace #page .preview-date-actions .preview-icon-button {width:36px;min-width:36px;min-height:40px}
   .preview-request-meta {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+.workspace #page [data-draft] .local-activity-fields {grid-template-columns:minmax(0,16rem) minmax(0,1fr)}
+.draft-participant {grid-template-columns:minmax(0,300px) minmax(0,430px);column-gap:15px}
+.local-participant-person {display:grid;grid-template-columns:minmax(0,1fr) 31px;align-items:end;gap:6px}
+.preview-date-row {grid-template-columns:minmax(112px,1.6fr) minmax(51px,.5fr) minmax(64px,.7fr) 31px}
+.workspace #page .local-participant-person .preview-date-add {width:31px;height:31px;min-height:31px;padding:0;position:relative;background:#176fb6;border-color:#176fb6;color:white;display:inline-grid;place-items:center}
+.workspace #page .local-participant-person .preview-date-add:is(:hover,:focus-visible) {background:#0d5c9d;border-color:#0d5c9d}
+dialog.report-group-dialog {width:min(620px,calc(100% - 24px));max-height:calc(100dvh - 28px);padding:14px}
+.report-group-dialog form {gap:7px}
+.report-group-dialog .report-date-panel {padding:8px 9px;gap:5px}
+.report-group-dialog .compact-report-times {grid-template-columns:repeat(2,minmax(0,155px));gap:7px}
+.report-group-dialog :is(input[type=time],input[type=date]) {min-height:32px;padding:4px 7px}
+dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padding:6px 8px}
+.report-group-dialog .local-report-date {display:grid;grid-template-columns:minmax(0,175px) auto;align-items:end;justify-content:start;gap:8px}
+.report-group-dialog .local-report-date p {margin:0}
+.report-group-dialog .local-report-date .button {min-height:32px}
+.report-group-dialog [data-duration-summary][data-invalid] {color:var(--danger)}
+.report-group-dialog [data-existing-photos] {margin:0}
+.local-spkl-date {width:min(465px,calc(100% - 24px))}
+.local-process {
+  --process-surface:#e2edf7;
+  --process-divider:#abbfd4;
+  --process-menu-text:#325674;
+  background:var(--process-surface);
+  border-bottom:1px solid var(--border);
+  min-width:0;
+  overflow-x:auto;
+  overscroll-behavior-inline:contain;
+  scrollbar-width:thin;
+  scrollbar-color:var(--border) transparent;
+}
+.local-process-track {
+  display:flex;
+  align-items:stretch;
+  justify-content:center;
+  width:max-content;
+  min-width:100%;
+  padding:4px 8px;
+}
+.local-process-group {display:grid;justify-items:center;align-content:start;gap:1px;padding:0 8px}
+.local-process-group + .local-process-group {border-inline-start:1px solid var(--process-divider)}
+.local-process-menu {color:var(--process-menu-text);font-size:9px;font-weight:750;line-height:1.25;letter-spacing:.02em}
+.local-process ol {
+  display:flex;
+  align-items:center;
+  gap:5px;
+  list-style:none;
+  padding:0;
+  margin:0;
+}
+.local-process li {display:flex;align-items:center;gap:6px;scroll-snap-align:start}
+.local-process li + li::before {
+  content:'';
+  width:5px;
+  height:5px;
+  border-right:1px solid var(--process-divider);
+  border-top:1px solid var(--process-divider);
+  transform:rotate(45deg);
+}
+.local-process .local-step {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:27px;
+  padding:3px 8px;
+  border:1px solid transparent;
+  border-radius:6px;
+  background:transparent;
+  color:var(--muted);
+  font:inherit;
+  font-size:11px;
+  font-weight:650;
+  white-space:nowrap;
+  transition:background-color 150ms,border-color 150ms;
+}
+.local-process .local-step-icon {display:inline-grid;place-items:center;width:16px;height:16px}
+.local-process button.local-step {cursor:pointer}
+.local-process button.local-step:hover {background:var(--blue-tint);border-color:var(--border);color:var(--primary)}
+.local-process button.local-step:focus-visible {outline:2px solid var(--primary);outline-offset:-2px}
+.local-process [data-step-state="active"] .local-step {background:#1767ab;color:#fff}
+.local-process [data-step-state="active"] button.local-step:hover {background:#0d528e;color:#fff}
+.local-process [data-step-state="active"] button.local-step:focus-visible {outline-color:#fff}
+.local-process [data-step-state="done"] .local-step {background:var(--green-tint,#e5f4ec);color:var(--success,#176146)}
+.local-process [data-step-state="closed"] .local-step {background:var(--danger-tint,#fbecec);color:var(--danger,#a52538)}
+.local-process-modal {border:1px solid var(--border);border-radius:7px;margin-bottom:9px}
+:root[data-theme="dark"] .local-process {--process-surface:#203449;--process-divider:#536d87;--process-menu-text:#bed8ef}
+.local-process-reports {padding:8px 10px}
+.local-process-reports summary {cursor:pointer;font-weight:650;color:var(--primary)}
+.local-process-reports ul {display:grid;gap:5px;list-style:none;padding:0;margin:7px 0 0}
+.local-process-reports li {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+@media(max-width:600px) {
+  .local-process {scroll-snap-type:x proximity;scroll-padding-inline:8px}
+  .local-process-track {padding-inline:2px}
+  .local-process .local-step {min-height:34px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .local-process .local-step {transition:none}
+}
+@media(max-width:720px) {
+  .draft-participant {grid-template-columns:minmax(0,1fr);gap:7px}
+  .local-participant-person {grid-template-columns:minmax(0,1fr) 36px}
+  .workspace #page .local-participant-person .preview-date-add {width:36px;height:40px}
+  .preview-date-row {grid-template-columns:minmax(89px,1.5fr) minmax(47px,.6fr) minmax(59px,.7fr) 36px}
+}
+@media(max-width:540px) {
+  .workspace #page [data-draft] .local-activity-fields {grid-template-columns:minmax(0,1fr)}
+}

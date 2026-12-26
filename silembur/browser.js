@@ -375,6 +375,7 @@ let navigationReadThrough = null;
 let navigationErrors = {}, navigationViewUpdate = null;
 
 function resetNavigationSnapshot() {
+  clearLocalWarmData();
   navigationReady=false; navigationAccount=null; navigationEpoch++;
   navigationRefreshNeeded=false; navigationReadThrough=null;
   navigationNotices={items:[],unread:0,through:null};
@@ -414,6 +415,7 @@ function installNavigationSnapshot(snapshot,account) {
     setPageEntry(key,action,data);changed.push(key);
   }
   navigationReady=true;navigationAccount=account;
+  installLocalWarmData(snapshot,account);
   navigationErrors=snapshot.errors || {};
   navigationNotices=snapshot.notifications || {items:[],unread:0,through:null};
   if(navigationReadThrough && navigationNotices.through && navigationNotices.through<=navigationReadThrough) {
@@ -453,6 +455,7 @@ async function refreshNavigationManually() {
 function markNavigationWrite(action,result) {
   if(!navigationWrites.has(action) && !(action==='document.openPdf' && result?.generated)) return;
   navigationEpoch++;navigationRefreshNeeded=true;
+  localDetailSnapshot.clear();
 }
 
 function flushNavigationRefresh() {
