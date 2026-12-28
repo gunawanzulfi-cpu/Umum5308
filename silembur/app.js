@@ -2434,56 +2434,22 @@ function localRequestProgress(record) {
 }
 
 function localRouteStage(route) {
-  if (['history','records','personal'].includes(route)) {
+  if (['history','records','personal','request'].includes(route)) {
     return ui.filters.get(route)?.status==='PENDING' ? 'approval' : 'request';
   }
-  return ['request','spkl','report'].includes(route) ? route : null;
-}
-
-function localStepAction(key, progress) {
-  if (!progress) {
-    const canReport=roleRoutes[ui.identity.role]?.includes('report');
-    if (key==='report' && !canReport) return null;
-    const labels = {request:'Buka daftar pengajuan',approval:'Lihat pengajuan menunggu keputusan',spkl:'Buka daftar SPKL',
-      work:canReport?'Lihat tanggal pelaksanaan di Laporan':'Lihat jadwal dalam SPKL',report:'Buka daftar laporan'};
-    return {attribute:`data-process-route="${key}"`,label:labels[key]};
-  }
-  if (key==='spkl' && progress.spkl?.number) {
-    return {attribute:`data-spkl="${esc(JSON.stringify(progress.spkl))}"`,label:'Lihat SPKL pengajuan ini'};
-  }
-  if (key==='request' || (key==='approval' && (progress.hasDecision || progress.active==='approval')) || (key==='work' && progress.done.includes('spkl'))) {
-    return {attribute:`data-process-jump="${key==='request'?'request':'approval'}"`,
-      label:key==='request'?'Lihat informasi pengajuan':key==='work'?'Lihat jadwal lembur disetujui':'Lihat bagian keputusan'};
-  }
-  if (key==='report' && progress.reports.length) return {attribute:'data-process-jump="report"',label:'Lihat laporan terkait'};
+  if (['verification','approval','decisions'].includes(route)) return 'approval';
+  if (route==='spkl') return 'spkl';
+  if (route==='report') return ui.params?.processStage==='work' ? 'work' : 'report';
   return null;
 }
 
-function localProcessMarkup({route=ui.route, stage, record, modal=false}={}) {
-  const progress=record ? {...localRequestProgress(record),hasDecision:!!record.final} : null;
-  const active=progress ? progress.active : stage ?? localRouteStage(route);
-  const canReport=roleRoutes[ui.identity.role]?.includes('report');
-  const menus=[
-    ['Pengajuan',['request','approval']],
-    ['SPKL',canReport?['spkl']:['spkl','work']],
-    ['Laporan',canReport?['work','report']:['report']]
-  ];
-  const steps=new Map(localProcessStages.map(([key,label,symbol])=>{
-    const closed=key==='approval' && !!progress?.closed;
-    const done=progress?.done.includes(key);
-    const state=closed?'closed':done?'done':active===key?'active':'next';
-    const description=closed?progress.closed:done?'Selesai':state==='active'?'Tahap aktif':progress?'Belum sampai tahap ini':'';
-    const action=localStepAction(key,progress);
-    const name=[label,description,action?.label].filter(Boolean).join(' · ');
-    const contents=`<span class="local-step-icon">${icon(closed?'x':done?'check':symbol,13)}</span><span>${label}</span>`;
-    const current=state==='active'?' aria-current="step"':'';
-    return [key,`<li data-step-key="${key}" data-step-state="${state}">${action
-      ? `<button type="button" class="local-step" ${action.attribute}${current} aria-label="${esc(name)}" title="${esc(action.label)}">${contents}</button>`
-      : `<span class="local-step"${current}${description?` title="${esc(description)}"`:''}>${contents}${description?`<span class="sr-only"> · ${esc(description)}</span>`:''}</span>`}</li>`];
-  }));
-  const groups=menus.map(([label,stages])=>`<div class="local-process-group" data-process-menu="${label}">
-    <ol aria-label="Menu ${label}">${stages.map(key=>steps.get(key)).join('')}</ol></div>`).join('');
-  return `<nav class="local-process${modal?' local-process-modal':''}" aria-label="Tahap proses lembur" data-process-strip${modal?' data-modal-process':''}><div class="local-process-track">${groups}</div></nav>`;
+function localProcessMarkup({route=ui.route, stage}={}) {
+  const active=stage ?? localRouteStage(route);
+  const items=localProcessStages.map(([key,label],index)=>{
+    const current=active===key;
+    return `<li data-step-key="${key}"${current?' aria-current="step"':''}><span class="local-step"${current?` aria-label="Tahap ${index+1}: ${label}, menu aktif"`:` aria-label="Tahap ${index+1}: ${label}"`}><span class="local-step-number">${index+1}</span><span class="local-step-label">${label}</span></span></li>`;
+  }).join('');
+  return `<nav class="local-process" aria-label="Tahap proses lembur" data-process-strip><ol class="local-process-track">${items}</ol></nav>`;
 }
 
 function revealActiveLocalStep(strip) {
@@ -2508,28 +2474,6 @@ function localProcessReports(record) {
       <button type="button" class="button small" data-monitor-report="${esc(group.reportId)}">Buka laporan</button></li>`).join('')}</ul></details>`;
 }
 
-app.addEventListener('click',event=>{
-  const action=event.target.closest('[data-process-route],[data-process-jump]');
-  if (!action) return;
-  const jump=action.dataset.processJump;
-  if (jump) {
-    const screen=action.closest('.visual-detail-dialog') || app.querySelector('#page');
-    const target=screen?.querySelector(`[data-process-target="${jump}"]`) ||
-      (jump==='approval'?screen?.querySelector('[data-process-target=request]'):null);
-    if (!target) return;
-    if (target.tagName==='DETAILS') target.open=true;
-    const heading=target.querySelector('h2,summary') || target;
-    heading.tabIndex=-1;
-    heading.focus({preventScroll:true});
-    heading.scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
-    return;
-  }
-  const key=action.dataset.processRoute;
-  const list=ui.identity.role==='PEGAWAI'?'history':'records';
-  if (key==='request' || key==='approval') {go(list,{},{processStatus:key==='approval'?'PENDING':''});return;}
-  if (key==='work') {go(roleRoutes[ui.identity.role].includes('report')?'report':'spkl',{},{processStage:'work'});return;}
-  if (key==='spkl' || key==='report') go(key);
-});
 
 function showDashboardStartup(profile) {
   const role=String(profile?.role || '').toUpperCase();
@@ -2537,6 +2481,16 @@ function showDashboardStartup(profile) {
   ui.identity={role:roleRoutes[role]?role:'PEGAWAI',name:profile?.nama || profile?.name || profile?.username || 'SILEMBUR'};
   try {shell('dashboard');} finally {ui.identity=previous;}
   for(const menu of app.querySelectorAll('.topbar,[data-process-strip]'))menu.inert=true;
+  let overlay=app.querySelector('.dashboard-startup-overlay');
+  if(!overlay) {
+    overlay=document.createElement('section');
+    overlay.className='startup-overlay dashboard-startup-overlay';
+    overlay.setAttribute('role','status');
+    overlay.setAttribute('aria-live','polite');
+    overlay.setAttribute('aria-busy','true');
+    overlay.innerHTML='<div class="startup-box"><span class="silembur-spinner" aria-hidden="true"></span><p>Memuat dasbor…</p></div>';
+    app.append(overlay);
+  }
   const screen=app.querySelector('#page');
   screen.setAttribute('aria-busy','true');
   screen.dataset.startupDashboard='';
@@ -2544,10 +2498,18 @@ function showDashboardStartup(profile) {
   const kpis=labels.map(label=>`<article class="panel startup-kpi"><span>${label}</span><span class="startup-line" aria-hidden="true"></span></article>`).join('');
   const lines='<div class="startup-panel-lines" aria-hidden="true"><span class="startup-line"></span><span class="startup-line"></span><span class="startup-line"></span></div>';
   screen.innerHTML=heading('Ringkasan lembur','Pengajuan, keputusan, laporan & SPKL')+
-    `<p class="inline-loading startup-status" role="status"><span class="silembur-spinner small" aria-hidden="true"></span> Memuat data Dasbor…</p><div class="visual-dashboard compact-dashboard">
+    `<div class="visual-dashboard compact-dashboard">
       <div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid">
       <div class="visual-dashboard-main">${section('Daftar Pengajuan',lines)}${section('Monitoring laporan dan dokumentasi',lines)}</div>
       <div class="visual-dashboard-side">${section('Lembur per bulan',lines)}${section('SPKL',lines)}</div></div></div>`;
+}
+
+function hideDashboardStartup() {
+  app.querySelector('.dashboard-startup-overlay')?.remove();
+  for(const menu of app.querySelectorAll('.topbar,[data-process-strip]'))menu.inert=false;
+  const screen=app.querySelector('#page');
+  screen?.removeAttribute('aria-busy');
+  if(screen)delete screen.dataset.startupDashboard;
 }
 
 function prepareMasterAfterDashboard() {
