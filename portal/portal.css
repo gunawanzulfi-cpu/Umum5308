@@ -52,6 +52,7 @@ label.check input { width: auto; }
 .app-card.soon { opacity: .6; border-style: dashed; cursor: default; }
 .app-card.soon:hover { border-color: var(--line); box-shadow: none; }
 .app-icon { width: 40px; height: 40px; border-radius: 10px; background: #e7f0fa; }
+.app-icon svg { display: block; width: 36px; height: 36px; }
 .icon-route { background: #e8f5e8; }
 .icon-clock { background: #fdf0df; }
 
