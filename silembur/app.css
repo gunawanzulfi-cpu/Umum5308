@@ -2114,32 +2114,35 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 .local-process-track {
   display:flex;
   align-items:center;
-  justify-content:center;
-  width:max-content;
-  min-width:100%;
-  padding:7px 14px;
+  justify-content:flex-start;
+  width:min(100%,1100px);
+  min-width:900px;
+  padding:3px 14px;
   list-style:none;
-  margin:0;
+  margin:0 auto;
 }
-.local-process li {display:flex;align-items:center;scroll-snap-align:start;flex:1 0 auto}
-.local-process li + li::before {
+.local-process li {display:flex;align-items:center;scroll-snap-align:start;flex:1 1 0}
+.local-process li:not(:last-child)::after {
   content:'';
   height:2px;
-  width:clamp(14px,4vw,62px);
+  flex:1 1 auto;
+  min-width:14px;
+  margin-inline:3px;
   background:var(--process-yellow);
 }
 .local-process .local-step {
   display:inline-flex;
   align-items:center;
   gap:7px;
-  min-height:34px;
-  padding:3px 5px;
+  min-height:29px;
+  padding:2px 4px;
   border:0;
   background:transparent;
   color:var(--ink);
   font:inherit;
   font-size:11px;
   font-weight:600;
+  text-align:center;
   white-space:nowrap;
   transition:color 150ms;
 }
@@ -2152,8 +2155,9 @@ dialog.report-group-dialog form [name=outcome] {min-height:52px;height:52px;padd
 .local-process-reports li {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
 @media(max-width:600px) {
   .local-process {scroll-snap-type:x proximity;scroll-padding-inline:8px}
-  .local-process-track {padding-inline:8px;justify-content:flex-start}
-  .local-process .local-step-label {max-width:112px;white-space:normal;line-height:1.15}
+  .local-process-track {width:max-content;min-width:900px;margin:0;padding-inline:18px;justify-content:flex-start}
+  .local-process li {flex:0 0 172px}
+  .local-process .local-step-label {max-width:112px;white-space:normal;line-height:1.15;text-align:center}
 }
 @media(prefers-reduced-motion:reduce) {
   .local-process .local-step {transition:none}
