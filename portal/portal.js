@@ -183,17 +183,33 @@
     } catch (_) { return ''; }
   }
 
+  function portalAppIcon(module) {
+    const name = String(module.nama || '').toLowerCase();
+    const kind = name.includes('siperba') ? 'siperba' : name.includes('perjadin') ? 'perjadin' :
+      name.includes('silembur') ? 'silembur' : (module.ikon || 'box');
+    const shapes = {
+      siperba: '<path d="m6 9 6-3 6 3v7l-6 3-6-3z" fill="#26875d"/><path d="m6 9 6 3 6-3M12 12v7" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/><circle cx="18" cy="17" r="4.2" fill="#f3c34e"/><path d="M18 15v4m-2-2h4" stroke="#173b5e" stroke-width="1.5" stroke-linecap="round"/>',
+      perjadin: '<path d="M3 17c4-7 6 4 10-2s5-2 5-7" fill="none" stroke="#26875d" stroke-width="1.6" stroke-dasharray="1.2 2" stroke-linecap="round"/><path d="M7 4.5a3.1 3.1 0 0 0-3.1 3.1C3.9 10 7 13 7 13s3.1-3 3.1-5.4A3.1 3.1 0 0 0 7 4.5Z" fill="#1766a6"/><circle cx="7" cy="7.6" r="1" fill="#fff"/><path d="M17 3.3a2.6 2.6 0 0 0-2.6 2.6c0 2 2.6 4.6 2.6 4.6s2.6-2.6 2.6-4.6A2.6 2.6 0 0 0 17 3.3Z" fill="#ed8b25"/><circle cx="17" cy="5.9" r=".8" fill="#fff"/>',
+      silembur: '<rect x="4" y="5" width="16" height="13" rx="2" fill="#1766a6"/><path d="M4 8.5h16M8 3.7v3m8-3v3" fill="none" stroke="#ed8b25" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="13" r="4" fill="#fff"/><path d="M12 10.8v2.4l1.8 1.1" fill="none" stroke="#173b5e" stroke-width="1.25" stroke-linecap="round"/>'
+    };
+    const icon = h('span', { class: 'app-icon icon-' + kind, 'aria-hidden': 'true' });
+    if (shapes[kind]) icon.innerHTML = '<svg width="36" height="36" viewBox="0 0 24 24" focusable="false" aria-hidden="true">' + shapes[kind] + '</svg>';
+    return {kind, icon};
+  }
+
   function renderApps(session) {
     const list = $('apps');
     list.replaceChildren(...session.modules.map(module => {
       const href = moduleLink(module);
       if (!href) {
+        const appIcon = portalAppIcon(module);
         return h('div', { class: 'app-card soon', 'aria-disabled': 'true' },
-          h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
+          appIcon.icon,
           h('strong', { text: module.nama }));
       }
+      const appIcon = portalAppIcon(module);
       return h('a', { class: 'app-card', href },
-        h('span', { class: 'app-icon icon-' + (module.ikon || 'box'), 'aria-hidden': 'true' }),
+        appIcon.icon,
         h('strong', { text: module.nama }));
     }));
   }
