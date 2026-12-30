@@ -19,7 +19,6 @@ const rpcActionTitles = Object.freeze({
   'review.start':'Memulai verifikasi', 'review.save':'Menyimpan hasil verifikasi', 'review.forward':'Meneruskan ke KPA',
   'review.returnForRevision':'Mengembalikan pengajuan untuk revisi', 'approval.preview':'Memeriksa keputusan dan pagu',
   'approval.finalize':'Menyimpan keputusan final', 'approval.correct':'Mengoreksi keputusan', 'approval.cancel':'Membatalkan keputusan',
-  'budget.summary':'Memuat ringkasan pagu', 'budget.editContext':'Memuat data revisi pagu', 'budget.update':'Menyimpan revisi pagu',
   'report.mine':'Memuat laporan pribadi', 'report.save':'Menyimpan draf laporan', 'report.submit':'Mengirim laporan',
   'report.review':'Meninjau laporan', 'report.queue':'Memuat antrean laporan', 'report.send':'Mengirim laporan dan bukti',
   'report.archiveList':'Memuat arsip laporan', 'report.archiveFile':'Membuka arsip laporan', 'profile.media':'Memuat foto profil',
@@ -859,7 +858,7 @@ function visualQueueCards(queue,route) {
   return queue.slice(0,5).map(row => `<div class="visual-task visual-queue-item"><span class="visual-task-icon">${icon('clock')}</span><div><strong>${esc(row.judul)}</strong><small>${esc(teamName(row.teamId))} · ${dateLabel(row.updatedAt)}</small>${badge(row.status)}</div>${routeButton(route,'Buka','small primary',row.submissionId)}</div>`).join('');
 }
 
-function visualDashboard(data,position,f) {
+function visualDashboard(data,f) {
   const personal = ui.identity.role === 'PEGAWAI';
   const revised = typeof mainRoutes !== 'undefined';
   const route = personal ? 'history' : revised ? 'records' : ui.identity.role === 'ADMIN' ? 'verification' : 'approval';
@@ -872,18 +871,12 @@ function visualDashboard(data,position,f) {
   const items = (data.recent ?? data.queue).map(row=>tableRows.get(row.submissionId) ?? row);
   const register = section('Daftar Pengajuan',visualRegister(items,route),routeButton(route,'Lihat semua','small quiet'));
   const task = personal ? section('Tindak lanjut laporan',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>${metric(data.reportsDue)} laporan perlu dilengkapi</strong><small>Buka laporan hasil pekerjaan Anda.</small></div>${routeButton('report','Buka laporan','small primary')}</div>`) : section('Antrean keputusan',visualQueueCards(data.queue,route),routeButton(route,'Lihat semua','small quiet'));
-  let budget;
-  if (personal) {
-    budget = section('Estimasi netto pribadi',`<strong class="visual-money">${amount(data.net)}</strong>`);
-  } else {
-    const ready = position && !position.error;
-    const figures = ready ? `<div class="visual-budget-values"><div><small>Pagu tahunan</small><strong>${amount(position.paguGross)}</strong></div><div><small>Total disetujui</small><strong>${amount(position.committedGross)}</strong></div><div><small>Sisa pagu</small><strong>${amount(position.remaining)}</strong></div></div>${budgetBar(position)}` : position?.scheduled ? `<p class="muted">Pagu TA ${esc(position.scheduled.year)} mulai berlaku ${dateLabel(position.scheduled.date)} WITA.</p>` : errorHtml(position?.error || {});
-    const actions = revised ? revisedDashboardActions(ui.identity.role,f.year&&f.month?f.year+'-'+f.month:'') : routeButton('budget','Detail anggaran','small');
-    budget = section('Posisi pagu satker',figures+actions);
-  }
+  const estimate = personal
+    ? section('Estimasi netto pribadi',`<strong class="visual-money">${amount(data.net)}</strong>`)
+    : '';
   const year = f.year || 'Semua tahun';
   const chart = section('Lembur per bulan',visualMonthlySwitcher(data,year));
-  return {html:head+`<div class="visual-dashboard compact-dashboard"><div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid"><div class="visual-dashboard-main">${register}${reportMonitorPanel(data.reportMonitor)}</div><div class="visual-dashboard-side">${chart}${task}${budget}${section('SPKL',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>Surat perintah kerja lembur</strong><small>Dokumen persetujuan yang tersedia.</small></div>${routeButton('spkl','Arsip','small')}</div>`)}</div></div></div>`,bind(root) { bindFilter(root,'dashboard'); bindVisualRegister(root,items,route); bindVisualMonthly(root,data,year); }};
+  return {html:head+`<div class="visual-dashboard compact-dashboard"><div class="visual-kpis">${kpis}</div><div class="visual-dashboard-grid"><div class="visual-dashboard-main">${register}${reportMonitorPanel(data.reportMonitor)}</div><div class="visual-dashboard-side">${chart}${task}${estimate}${section('SPKL',`<div class="visual-task"><span class="visual-task-icon">${icon('file')}</span><div><strong>Surat perintah kerja lembur</strong><small>Dokumen persetujuan yang tersedia.</small></div>${routeButton('spkl','Arsip','small')}</div>`)}</div></div></div>`,bind(root) { bindFilter(root,'dashboard'); bindVisualRegister(root,items,route); bindVisualMonthly(root,data,year); }};
 }
 
 function enhanceVisualPanels(root) {
@@ -977,17 +970,6 @@ function queueTable(items, route, description = 'Belum ada pengajuan', emptyDesc
     badge(row.status), detailAction ? detailAction(row) : routeButton(route, actionText, 'small', row.submissionId, `${actionText} ${row.judul} · ${statusNames[row.status] ?? row.status}`)
   ]), 'Daftar pengajuan', description,emptyDescription,emptyAction);
 }
-function annualMetrics(position) {
-  return `${metricUi('Pagu tahunan',amount(position.paguGross),'wallet','','Satu pagu satker')}
-    ${metricUi('Total disetujui',amount(position.committedGross),'check','green','Komitmen bruto')}
-    ${metricUi('Sisa pagu',amount(position.remaining),'wallet','orange','Setelah persetujuan final')}`;
-}
-function budgetBar(position) {
-  const progress = position.paguGross ? Math.min(100, Math.max(0, position.committedGross / position.paguGross * 100)) : 0;
-  return `<div class="stack"><div class="split"><strong>Komitmen bruto</strong><span>${number.format(progress.toFixed(1))}% dari pagu</span></div>
-    <div class="progress" role="progressbar" aria-label="Proporsi pagu terkomitmen" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress.toFixed(1)}"><span style="width:${progress}%"></span></div>
-    <div class="split muted"><span>Posisi ${dateLabel(position.asOf)}</span><span>TA ${esc(position.fiscalYear)}</span></div></div>`;
-}
 function trendChart(entries) {
   if (!entries.length) return blank('Belum ada komitmen pada periode ini');
   const peak = Math.max(1, ...entries.map(row => row.gross));
@@ -997,9 +979,9 @@ function trendChart(entries) {
 async function dashboardPage(){
     const f=filters('dashboard',{month:'',year:''});
     const state=ui.initialDashboard || await rpcCall('ui.bootstrap');
-    ui.initialDashboard=null;ui.identity=state.identity;ui.budgetEditor=state.budgetEditor;
+    ui.initialDashboard=null;ui.identity=state.identity;
     const data=dashboardFilteredData(state.dashboard,f);
-    return visualDashboard(data,state.position,f);
+    return visualDashboard(data,f);
   }
   async function listPage(route, params) {
   if (params.id) return requestDetailPage(route,params.id);
@@ -1088,9 +1070,6 @@ const pages = {dashboard:dashboardPage, request:params => draftPage(params.id), 
 for (const route of ['history','personal','records']) pages[route] = params => listPage(route,params);
 
 
-function exportButton(query,label='Pratinjau',style='small') {
-  return `<button type="button" class="button ${style}" data-export="${esc(JSON.stringify(query))}">${label}</button>`;
-}
 
 function spklViewButton(row,label='Lihat SPKL') {
   const {approvalId,documentId,number,date,title,decisionVersion,expectedSpklDate} = row;
@@ -1616,47 +1595,12 @@ function detailPanels(record,names) {
     esc(row.version),esc(row.revision),badge(row.status),dateLabel(row.at)]),'Riwayat perubahan')));
   return parts.join('');
 }
-function revisedDashboardActions(role, period) {
-  return '<div class="controls position-actions">' + (period?exportButton({type:'REKAP_SATKER',period},'Unduh Rekap Pegawai'):'<button class="button small" disabled title="Pilih bulan dan tahun">Unduh Rekap Pegawai</button>') +
-    (role === 'ADMIN' ? '<button type="button" class="button primary small" data-update-budget>Update Pagu Lembur</button>' : '') + '</div>';
-}
-
 async function recordsPage() {
     const docs = await rpcCall('document.list',{type:'SPKL'});
     const rows = docs.map(row=>[esc(row.title),esc(row.number ?? '—'),dateLabel(row.date),badge(row.status),spklViewButton(row)]);
     return {html:heading('SPKL')+section('Surat Perintah Kerja Lembur',
       table(['Pengajuan','Nomor surat','Tanggal SPKL','Status','Aksi'],rows,'Daftar SPKL','Belum ada SPKL'))};
 }
-
-async function openRevisedBudget() {
-  if (ui.identity?.role !== 'ADMIN') return;
-  const body = documentDialog('Update Pagu Lembur');
-  try {
-    const data = ui.budgetEditor;
-    if (!data) throw new Error('Refresh dashboard terlebih dahulu.');
-    const min = ui.identity.today;
-    const effectiveFrom = data.effectiveFrom && data.effectiveFrom <= min ? data.effectiveFrom : min;
-    body.innerHTML = '<p>Tahun anggaran '+esc(data.fiscalYear)+'</p>' +
-      '<form class="stack" data-budget-form>' + field('Pagu bruto (rupiah)',input('gross',data.gross ?? '', 'type="number" min="0" step="1" required')) +
-      field('Tanggal mulai berlaku WITA', input('effectiveFrom',effectiveFrom,'type="date" min="'+esc(min)+'" required')) +
-      
-      '<div data-feedback tabindex="-1"></div><div><button class="button primary" type="submit">Simpan pagu</button></div></form>';
-    const form = body.querySelector('form');
-    form.addEventListener('submit',event => {
-      event.preventDefault();
-      if (form.getAttribute('aria-busy') === 'true' || !form.reportValidity()) return;
-      const values = formValues(form);
-      whileBusy(form,async () => {
-        await rpcCall('budget.update',{gross:Number(values.gross),effectiveFrom:values.effectiveFrom},data.revision);
-        document.querySelector('#confirm-dialog').close(); showNotice('Pagu tersimpan.'); await go('dashboard');
-      },event.submitter,'Menyimpan pagu…');
-    });
-  } catch (error) { body.innerHTML = errorHtml(error); }
-}
-
-app.addEventListener('click',event => {
-  if (event.target.closest('[data-update-budget]')) openRevisedBudget();
-});
 
 function durationRows(record,names) {
   const rows = record.original.map(line => {

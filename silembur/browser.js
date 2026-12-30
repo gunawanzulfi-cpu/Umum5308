@@ -40,17 +40,16 @@ async function pagesRemoteTransport(request) {
 
 const pagesReadCache = new Map();
 const cachedPageReads = new Set(['ui.bootstrap','submission.list','submission.get','submission.form','master.employeeOptions',
-  'report.list','report.photos','report.previewPdf','report.archiveFile','document.list','master.list','dashboard.get','budget.summary','calendar.list',
+  'report.list','report.photos','report.previewPdf','report.archiveFile','document.list','master.list','dashboard.get','calendar.list',
   'profile.media','document.download','document.openPdf']);
 const uncachedPageReads = new Set(['ui.navigationSnapshot','notification.read','ui.context','ui.navigation','auth.me','document.preview','attachment.download']);
 const submissionReads = ['ui.bootstrap','dashboard.get','submission.list','submission.get','submission.form'];
 const reportReads = ['ui.bootstrap','dashboard.get','report.list','report.photos','report.previewPdf'];
 const affectedPageReads = {
   'submission.saveDraft':submissionReads, 'submission.sendDraft':submissionReads,'submission.submit':submissionReads,
-  'submission.adjust':[...submissionReads,'budget.summary','document.list','document.openPdf','document.download',...reportReads],
+  'submission.adjust':[...submissionReads,'document.list','document.openPdf','document.download',...reportReads],
   'submission.lock':submissionReads,
-  'approval.finalize':[...submissionReads,'budget.summary','document.list',...reportReads],
-  'budget.update':['ui.bootstrap','dashboard.get','budget.summary'],
+  'approval.finalize':[...submissionReads,'document.list',...reportReads],
   'report.save':reportReads,'report.send':reportReads,'report.return':reportReads,
   'attachment.upload':reportReads,'document.generate':['document.list'],'master.activate':['master.list','master.employeeOptions','ui.bootstrap','dashboard.get']
 };
@@ -446,7 +445,7 @@ async function bootstrapPages() {
 /* Snapshot navigasi: satu baca awal; baca berikutnya hanya setelah mutasi atau Refresh. */
 const navigationActions = new Set(['ui.bootstrap','submission.list','report.list','document.list','master.employeeOptions','master.list']);
 const navigationWrites = new Set(['submission.saveDraft','submission.sendDraft','submission.submit','submission.adjust','submission.lock',
-  'approval.finalize','report.save','report.send','report.return','budget.update','attachment.upload','document.generate','master.activate','master.import']);
+  'approval.finalize','report.save','report.send','report.return','attachment.upload','document.generate','master.activate','master.import']);
 let navigationReady = false, navigationAccount = null, navigationEpoch = 0;
 let navigationReloadNeeded = false, navigationRefreshNeeded = false, navigationRefreshRunning = null, navigationManual = false;
 let navigationNotices = {items:[],unread:0,through:null};
@@ -564,7 +563,7 @@ function installNavigationSnapshot(snapshot,account,{restored=false,renew=false}
   if(navigationReadThrough && navigationNotices.through && navigationNotices.through<=navigationReadThrough) {
     navigationNotices={...navigationNotices,unread:0,items:navigationNotices.items.map(item=>({...item,baru:false}))};
   }
-  ui.initialDashboard=null;ui.identity=snapshot.dashboard.identity;ui.budgetEditor=snapshot.dashboard.budgetEditor;
+  ui.initialDashboard=null;ui.identity=snapshot.dashboard.identity;
   rememberNavigationSnapshot(snapshot,account);
   if (!restored) persistPageReads(changed,removed,savedNavigationState).catch(()=>{});
   if(typeof renderSilemburNotices==='function')renderSilemburNotices();
