@@ -159,6 +159,7 @@ const perjadinEditor = (() => {
     let dirty = false;
     let restoring = false;
     let saving = false;
+    let editorDetailsState = '';
     let revision = 0;
     let saveError = '';
     let activeSection = 2;
@@ -193,6 +194,7 @@ const perjadinEditor = (() => {
       burst.setAttribute('aria-hidden', 'true');
       button.querySelector('.local-save-burst')?.remove();
       button.append(burst);
+      button.classList.add('is-celebrating');
       const offsets = [[-12,-9], [-5,-14], [6,-12], [13,-7], [15,4], [7,12], [-4,12], [-12,8]];
       const animations = offsets.map(([x, y]) => {
         const spark = document.createElement('span');
@@ -204,13 +206,21 @@ const perjadinEditor = (() => {
           { translate:x + 'px ' + (y - 1.5) + 'px', scale:'.4', opacity:0 }
         ], { duration:520, easing:'cubic-bezier(.2,.75,.25,1)' }).finished;
       });
-      Promise.allSettled(animations).then(() => burst.remove());
+      Promise.allSettled(animations).then(() => {
+        if (!burst.isConnected) return;
+        burst.remove();
+        button.classList.remove('is-celebrating');
+      });
     }
 
     function updateCommands() {
       const save = field('local-save-report');
       if (!save) return;
-      save.disabled = saving || Boolean(preparingPhotos) || canPrint();
+      save.disabled = saving || Boolean(preparingPhotos || editorDetailsState) || canPrint();
+      save.setAttribute('aria-busy', String(saving));
+      save.querySelector('.local-save-icon').hidden = saving;
+      save.querySelector('.local-spinner').hidden = !saving;
+      field('local-save-label').textContent = saving ? 'Menyimpan…' : 'Simpan Laporan';
       field('local-print-report').hidden = !canPrint();
       field('local-word-report').hidden = !canPrint();
       field('local-remove-report').hidden = !officialSaved;
@@ -220,6 +230,7 @@ const perjadinEditor = (() => {
       if (saveError) label.textContent = saveError;
       else if (markedFields.size) label.textContent = 'Periksa isian yang ditandai.';
       else if (saving) label.textContent = 'Menyimpan laporan…';
+      else if (editorDetailsState === 'error') label.textContent = 'Data pegawai dan jadwal belum termuat.';
       else if (preparingPhotos) label.textContent = 'Menyiapkan dokumentasi…';
       else if (canPrint()) label.textContent = 'Laporan tersimpan';
       else label.textContent = dirty ? 'Isian sementara' : 'Laporan belum disimpan';
@@ -265,6 +276,7 @@ const perjadinEditor = (() => {
         const message = original.replace(/\s*\(Step \d+[^)]*\)$/, '');
         if (Object.hasOwn(reportFieldNotes, message)) {
           const [id, note] = reportFieldNotes[message];
+          if (editorDetailsState && (id === 'local-employee-trigger' || id === 'local-trip-trigger')) continue;
           const target = field(id);
           const wrapper = target.closest('.field, .local-date-field, .local-kind-field');
           const singleDay = report.jenis !== 'c' && (message === 'Tanggal berangkat' || message === 'Tanggal kembali');
@@ -338,18 +350,20 @@ const perjadinEditor = (() => {
     }
 
     async function saveOfficially() {
-      if (saving || preparingPhotos || canPrint() || !working) return;
+      if (saving || preparingPhotos || editorDetailsState || canPrint() || !working) return;
       validationRequested = true;
       updateDateField();
       if (renderStepNav(true)) return;
       validationRequested = false;
       const report = working;
+      const owner = currentUser;
       const version = revision;
       saveError = '';
       saving = true;
       setSaveStatus('saving');
       field('v-editor').inert = true;
       updateCommands();
+      let savedSuccessfully = false;
       try {
         const saved = await savePerjadinReport(report);
         officialSaved = true;
@@ -360,17 +374,20 @@ const perjadinEditor = (() => {
           working = structuredClone(saved);
           drafts.delete(saved.id);
           renderDokumentasi();
-          celebrateSave();
         }
+        savedSuccessfully = true;
         toast('Laporan tersimpan.');
       } catch (error) {
-        saveError = error.message;
-        drafts.set(report.id,report);
-        setSaveStatus('error');
+        if (currentUser === owner) {
+          saveError = error.message;
+          drafts.set(report.id,report);
+          setSaveStatus('error');
+        }
       } finally {
         saving = false;
         field('v-editor').inert = false;
         updateCommands();
+        if (savedSuccessfully && working?.id === report.id) celebrateSave();
       }
     }
 
@@ -382,15 +399,19 @@ const perjadinEditor = (() => {
       const trigger = field('local-trip-trigger');
       const report = currentReport();
       if (!trigger || !report) return;
+      const loading = editorDetailsState === 'loading';
+      trigger.disabled = Boolean(editorDetailsState);
+      trigger.setAttribute('aria-busy', String(loading));
       if (report.pegawai_idx >= 0) requestedDateWithoutEmployee = false;
       const employeeHint = requestedDateWithoutEmployee ? 'Pilih pegawai sebelum memilih tanggal.' : '';
       const first = report.tgl_berangkat;
       const last = report.tgl_kembali;
       const dateLabel = first && last && last !== first ? fmtTglShort(first) + ' – ' + fmtTglShort(last)
         : first ? fmtTgl(first) : 'Tanggal perjalanan';
-      field('local-trip-range').textContent = employeeHint || dateLabel;
-      field('local-trip-required').hidden = Boolean((first && last) || employeeHint);
-      trigger.setAttribute('aria-label', first && !employeeHint ? 'Tanggal perjalanan, wajib diisi. ' + dateLabel : 'Tanggal perjalanan, wajib diisi');
+      field('local-trip-range').textContent = loading ? 'Memuat jadwal…' : employeeHint || dateLabel;
+      field('local-trip-required').hidden = Boolean(editorDetailsState || (first && last) || employeeHint);
+      trigger.setAttribute('aria-label', loading ? 'Memuat jadwal perjalanan' : first && !employeeHint
+        ? 'Tanggal perjalanan, wajib diisi. ' + dateLabel : 'Tanggal perjalanan, wajib diisi');
       const days = first && last ? Math.round((Date.parse(last) - Date.parse(first)) / 86400000) + 1 : 0;
       field('local-trip-duration').textContent = days > 0 && !employeeHint ? days + ' hari' : '';
       const issue = scheduleIssue(report);
@@ -465,6 +486,13 @@ const perjadinEditor = (() => {
       const employeeTrigger = employeeCombobox.mount(employeeSelect);
       employeeTrigger.id = 'local-employee-trigger';
       employeeLabel.htmlFor = employeeTrigger.id;
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.id = 'local-employee-retry';
+      retry.textContent = 'Coba muat ulang pegawai dan jadwal';
+      retry.hidden = true;
+      retry.onclick = () => { if (working && editorDetailsState === 'error') loadEditorDetails(working); };
+      employee.append(retry);
       field('sec-3').remove();
       field('sec-4').remove();
       employeeSelect.addEventListener('change', closeCalendar);
@@ -1075,7 +1103,8 @@ const perjadinEditor = (() => {
       const bar = field('bottom-action-bar');
       bar.innerHTML = '<div class="local-commands"><button id="local-back" type="button" class="btn btn-secondary">← Kembali</button>' +
         '<span id="local-save-state" class="local-save-status" role="status"></span><div>' +
-        '<button id="local-save-report" type="button" class="btn">' + saveIcon + 'Simpan Laporan</button>' +
+        '<button id="local-save-report" type="button" class="btn"><span class="local-save-icon">' + saveIcon +
+        '</span><span class="local-spinner" aria-hidden="true" hidden></span><span id="local-save-label">Simpan Laporan</span></button>' +
         '<button id="local-print-report" type="button" class="btn local-primary" hidden>' + printIcon + 'Cetak PDF</button>' +
         '<details id="local-more-actions" hidden><summary aria-label="Aksi lain" title="Aksi lain" class="btn btn-secondary">⋯</summary>' +
         '<div class="local-more-menu"><button id="local-word-report" type="button" class="btn btn-secondary">Ekspor Word</button>' +
@@ -1165,6 +1194,7 @@ const perjadinEditor = (() => {
         if (!errors.has(mark)) mark.classList.remove('local-field-error');
       }
       const invalidSections = new Set();
+      if (editorDetailsState) invalidSections.add(travel.id);
       for (const mark of errors.keys()) {
         invalidSections.add(mark.closest('.card[id^="sec-"]')?.id);
         if (travel.contains(mark) && !mark.classList.contains('ttd-toggle-field')) mark.classList.add('local-field-error');
@@ -1255,7 +1285,7 @@ const perjadinEditor = (() => {
     renderEditor = function () {
       restoring = true;
       try { originalRenderEditor(); } finally { restoring = false; }
-      employeeCombobox.sync(field('sel-peg'));
+      updateEditorDetailsControls();
       updateDocumentationTitle();
       updateDateField();
       updateCommands();
@@ -1357,6 +1387,51 @@ const perjadinEditor = (() => {
       validationRequested = requestedDateWithoutEmployee = false;
     }
 
+    function updateEditorDetailsControls() {
+      const trigger = field('local-employee-trigger');
+      const pending = editorDetailsState === 'loading';
+      trigger.disabled = Boolean(editorDetailsState);
+      trigger.setAttribute('aria-busy', String(pending));
+      field('local-employee-retry').hidden = editorDetailsState !== 'error';
+      if (editorDetailsState) {
+        const label = pending ? 'Memuat pegawai…' : 'Pegawai belum termuat';
+        trigger.querySelector('.drop-text > span').textContent = label;
+        trigger.setAttribute('aria-label', label);
+      } else employeeCombobox.sync(field('sel-peg'));
+    }
+
+    async function loadEditorDetails(report) {
+      const owner = currentUser;
+      const isCurrent = () => currentUser === owner && working === report;
+      editorDetailsState = 'loading';
+      updateEditorDetailsControls();
+      updateDateField();
+      updateCommands();
+      try {
+        await ensurePerjadinDetails();
+        if (!isCurrent()) return;
+        editorDetailsState = '';
+        if (report.pegawai_idx < 0 && owner.role === 'pegawai' && owner.nip) {
+          report.pegawai_idx = state.pegawai.findIndex(pegawai => String(pegawai.nip) === String(owner.nip));
+        }
+        renderPegSelect();
+        field('sel-peg').value = report.pegawai_idx;
+        restoring = true;
+        try { autofill(); } finally { restoring = false; }
+      } catch (error) {
+        if (!isCurrent()) return;
+        editorDetailsState = 'error';
+        toast('Gagal memuat pegawai dan jadwal. ' + error.message, 'error');
+      } finally {
+        if (isCurrent()) {
+          updateEditorDetailsControls();
+          updateDateField();
+          renderStepNav();
+          updateCommands();
+        }
+      }
+    }
+
     function open(id) {
       if (!editablePerjadin() || saving || preparingPhotos) return;
       const saved = state.reports.find(row => row.id === id && !row.deleted);
@@ -1371,6 +1446,7 @@ const perjadinEditor = (() => {
       officialSaved = Boolean(saved);
       dirty = drafts.has(id) || Boolean(saved && saved.status !== 'final');
       saveError = '';
+      editorDetailsState = portalOn() && !hasPerjadinDetails() ? 'loading' : '';
       activeSection = 2;
       state.currentId = working.id;
       viewMode = false;
@@ -1378,7 +1454,8 @@ const perjadinEditor = (() => {
       resetValidation();
       _allowEditorOpen = true;
       try { setView('editor'); } finally { _allowEditorOpen = false; }
-      requestPerjadinSignature(working.pegawai_idx);
+      if (editorDetailsState) loadEditorDetails(working);
+      else requestPerjadinSignature(working.pegawai_idx);
       if (!editorReducedMotion.matches) field('v-editor').animate(
         [{opacity:0,translate:'0 4px'},{opacity:1,translate:'0 0'}],{duration:190,easing:'ease-out'});
     }
@@ -1389,11 +1466,27 @@ const perjadinEditor = (() => {
       if (!editablePerjadin()) return;
       openModal('Edit laporan?', 'Buka laporan ini untuk diperbarui?', async () => {
         const owner = currentUser;
+        const button = field('modal-ok');
+        const handler = button.onclick;
+        const isCurrent = () => owner === currentUser && button.onclick === handler && field('modal-bg').classList.contains('on');
+        if (portalOn() && !hasPerjadinDetails()) {
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+          button.innerHTML = '<span class="local-spinner" aria-hidden="true"></span> Memuat laporan…';
+        }
         try {
           await ensurePerjadinDetails();
-          if (owner === currentUser) open(id);
-        } catch (error) { if (owner === currentUser) toast(error.message,'error'); }
-      }, 'Edit laporan');
+          if (isCurrent()) { closeModal(); open(id); }
+        } catch (error) {
+          if (isCurrent()) toast(error.message,'error');
+        } finally {
+          if (button.onclick === handler) {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            button.textContent = 'Edit laporan';
+          }
+        }
+      }, 'Edit laporan', {keepOpen:true});
     };
     function syncSignature() {
       if (!working) return;
@@ -1513,18 +1606,13 @@ setSaveStatus = function (status) {
   perjadinDashboard.status(status);
 };
 const originalPerjadinLogout = doLogout;
-doLogout = function () {
-  if (perjadinEditor.busy()) { toast('Tunggu hingga proses laporan selesai.', 'warn'); return; }
-  perjadinEditor.clear();
-  perjadinDashboard.clear();
-  signatureAvailability.clear();
-  detailOwner = detailRequest = undefined;
-  setView('dash');
-  originalPerjadinLogout();
-};
-portal?.onChange?.(session => {
-  if (!currentUser?.portal || (session?.profile?.username === currentUser.username &&
-      session.profile.role === currentUser.portalRole && !session.mustChangePassword)) return;
+let leavingPerjadinSession = false;
+
+function resetPerjadinSessionView() {
+  document.querySelector('.app').style.display = 'none';
+  for (const modal of _modalStack()) {
+    if (document.getElementById(modal.id).classList.contains('on')) modal.close();
+  }
   perjadinEditor.clear();
   perjadinDashboard.clear();
   signatureAvailability.clear();
@@ -1533,6 +1621,31 @@ portal?.onChange?.(session => {
   state.pegawai = [];
   state.currentId = null;
   currentUser = null;
-  showLoginOverlay();
+  setView('dash');
+}
+
+doLogout = function () {
+  if (perjadinEditor.busy()) { toast('Tunggu hingga proses laporan selesai.', 'warn'); return; }
+  leavingPerjadinSession = Boolean(currentUser?.portal);
+  originalPerjadinLogout();
+  resetPerjadinSessionView();
+  if (leavingPerjadinSession) showLoginOverlay();
+};
+portal?.onChange?.(session => {
+  if (leavingPerjadinSession) return;
+  const profile = session?.profile;
+  const available = profile && !session.mustChangePassword;
+  if (!currentUser?.portal) {
+    if (available) initLogin();
+    return;
+  }
+  if (available && String(profile.user_id || profile.username) === currentUser.portalId &&
+      profile.role === currentUser.portalRole) return;
+  resetPerjadinSessionView();
+  if (available) initLogin();
+  else showLoginOverlay();
+});
+window.addEventListener('online', () => {
+  if (!leavingPerjadinSession && currentUser?.portal && portalOn()) perjadinDashboard.load();
 });
 initLogin();
