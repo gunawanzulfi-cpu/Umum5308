@@ -32,6 +32,7 @@ const perjadinDashboard = (() => {
   const currentYear = () => String(Math.max(Number(earliestYear), new Date().getFullYear()));
   let yearSelected = false;
   let mainLoading = false;
+  let dashboardSpinner = false;
   let reports = [];
   let dashboardMonth = currentMonth();
   let calendarAll = false;
@@ -39,7 +40,7 @@ const perjadinDashboard = (() => {
   let cache = {main:null, activity:null, months:{}};
   let activeCalendar;
   let activity;
-  let sidebarQueued = false;
+  let sidebarFrame = null;
   let sidebarGeneration = 0;
   const sidebarRequests = new Map();
   let dashboardVersion;
@@ -794,16 +795,21 @@ const perjadinDashboard = (() => {
   }
 
   function scheduleSidebar() {
-    if (sidebarQueued || !currentUser) return;
-    sidebarQueued = true;
+    if (sidebarFrame !== null || mainLoading || !currentUser) return;
     const owner = currentUser;
-    const load = () => {
-      sidebarQueued = false;
-      if (owner === currentUser) fetchSidebar().catch(error => {
-        if (owner === currentUser) sidebarError(error.message || 'Gagal memuat jadwal.');
+    // Give the dashboard and both skeletons a frame to paint before loading the sidebar.
+    sidebarFrame = requestAnimationFrame(() => {
+      sidebarFrame = requestAnimationFrame(() => {
+        sidebarFrame = null;
+        if (mainLoading || owner !== currentUser) return;
+        const generation = sidebarGeneration;
+        fetchSidebar().catch(error => {
+          if (owner === currentUser && generation === sidebarGeneration) {
+            sidebarError(error.message || 'Gagal memuat jadwal.');
+          }
+        });
       });
-    };
-    setTimeout(load, 0);
+    });
   }
 
   get('dashboard-calendar').addEventListener('click', event => {
@@ -884,10 +890,21 @@ const perjadinDashboard = (() => {
     get('trash-count').hidden = deleted === 0;
   }
 
+  function syncDashboardSpinner() {
+    const showSpinner = mainLoading && !get('dashboard').hidden;
+    if (dashboardSpinner === showSpinner) return;
+    dashboardSpinner = showSpinner;
+    if (showSpinner) netBegin('Memuat dasbor…');
+    else netEnd();
+  }
+
   function showDashboardLoading(loading) {
     mainLoading = loading;
-    get('dashboard').toggleAttribute('data-main-loading', loading);
-    get('dashboard').setAttribute('aria-busy', String(loading));
+    const dashboard = get('dashboard');
+    dashboard.toggleAttribute('data-main-loading', loading);
+    dashboard.setAttribute('aria-busy', String(loading));
+    dashboard.inert = loading;
+    syncDashboardSpinner();
     if (!loading) return;
     renderedRanking = undefined;
     const placeholder = '<span class="skeleton table-placeholder" aria-hidden="true"></span>';
@@ -1177,6 +1194,8 @@ const perjadinDashboard = (() => {
     if (dialog.open) dialog.close();
     cache = {main:null,activity:null,months:{}};
     dashboardVersion = staffVersion = cacheKey = mainRequest = undefined;
+    if (sidebarFrame !== null) cancelAnimationFrame(sidebarFrame);
+    sidebarFrame = null;
     sidebarGeneration++;
     activity = activeCalendar = null;
     dashboardMonth = currentMonth();
@@ -1323,6 +1342,7 @@ const perjadinDashboard = (() => {
   });
   function show(view) {
     get('dashboard').hidden = view !== 'dash';
+    syncDashboardSpinner();
     root.querySelectorAll('.tab[data-panel]').forEach(button => {
       const selected = button.dataset.panel === ({dash:'dashboard',editor:'editor',peg:'staff',trash:'trash'})[view];
       button.classList.toggle('active',selected);
