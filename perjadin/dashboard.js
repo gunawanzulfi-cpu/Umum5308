@@ -808,7 +808,7 @@ const perjadinDashboard = (() => {
         dateRangeLabel(report.date, report.endDate) + '</span></p></li>'
       ).join('') + '</ul>' :
       '<p class="calendar-detail-empty">Tidak ada perjalanan dinas pada tanggal ini.</p>';
-    showDialog('Kalender Perjadin · ' + label, content, true);
+    showDialog('Kalender Perjadin · ' + label, content, 'calendar-detail');
   }
 
   function applySidebar(data) {
@@ -1171,8 +1171,9 @@ const perjadinDashboard = (() => {
     });
   }
 
-  function showDialog(title, content, calendarDetail = false) {
-    dialog.classList.toggle('calendar-detail', calendarDetail);
+  function showDialog(title, content, variant = '') {
+    dialog.classList.toggle('calendar-detail', variant === 'calendar-detail');
+    dialog.classList.toggle('copy-report', variant === 'copy-report');
     get('dialog-title').textContent = title;
     dialogContent.innerHTML = content;
     if (!dialog.open) dialog.showModal();
@@ -1364,7 +1365,7 @@ const perjadinDashboard = (() => {
       '<div id="copy-calendar"></div><p id="copy-error" class="copy-error" role="alert"></p>' +
       '<div class="dialog-actions" id="copy-actions"><button type="button" class="button" id="copy-cancel">Batal</button><button type="button" class="button primary" id="copy-save" disabled>Simpan</button></div>' +
       '<div id="copy-confirm" class="copy-confirm" hidden><p id="copy-summary"></p><div class="dialog-actions"><button type="button" class="button" id="copy-back">Kembali</button>' +
-      '<button type="button" class="button primary" id="copy-confirm-save">Ya, simpan</button></div></div>');
+      '<button type="button" class="button primary" id="copy-confirm-save">Ya, simpan</button></div></div>', 'copy-report');
     const calendar = get('copy-calendar');
     const setConfirmation = show => {
       get('copy-confirm').hidden = !show;
@@ -1402,7 +1403,7 @@ const perjadinDashboard = (() => {
         const saved = await savePerjadinReport(copy);
         if (!dialog.open) return;
         showDialog('Laporan tersalin', '<p>Salinan laporan tersimpan pada ' + dateRangeLabel(start,end) + '.</p><div class="dialog-actions">' +
-          '<button type="button" class="button" id="copy-close">Tutup</button><button type="button" class="button primary" id="copy-print">' + icon('print') + ' Cetak PDF</button></div>');
+          '<button type="button" class="button" id="copy-close">Tutup</button><button type="button" class="button primary" id="copy-print">' + icon('print') + ' Cetak PDF</button></div>', 'copy-report');
         get('copy-close').onclick = () => dialog.close();
         get('copy-print').onclick = () => printPerjadinReport(saved.id);
       } catch (error) {

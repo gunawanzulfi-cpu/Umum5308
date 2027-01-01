@@ -1588,7 +1588,7 @@ openReportView = function (id) {
   showPerjadinReport(id);
   const foot = document.querySelector('#view-modal-bg .view-modal-foot, #view-modal-bg .view-modal-footer');
   if (!foot || _viewId !== id) return;
-  foot.innerHTML = '<button type="button" class="btn btn-ghost">Tutup</button>' +
+  foot.innerHTML = '<button type="button" class="btn view-modal-close">Tutup</button>' +
     (editablePerjadin() ? '<button type="button" class="btn btn-secondary">Edit laporan</button>' : '') +
     '<button type="button" class="btn local-primary" data-print>' + perjadinDashboard.icon('print') + ' Cetak PDF</button>';
   foot.firstElementChild.onclick = closeReportView;
