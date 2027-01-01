@@ -15,35 +15,50 @@ const perjadinDashboard = (() => {
     ? dateFormat.format(new Date(value + 'T00:00:00Z')) : '—';
   const byName = (a,b) => a.localeCompare(b,'id');
   const nameWithoutTitle = name => name.split(',', 1)[0].trim();
+  const hasEmployee = name => !/^[\s\-‐‑‒–—―−]*$/.test(nameWithoutTitle(String(name || '')));
+  const reportEmployeeName = report => hasEmployee(report.employee) ? nameWithoutTitle(report.employee) : 'Pegawai belum terhubung';
   const types = { a:{name:'Translok ≤ 8 jam',short:'Translok'}, b:{name:'Supervisi >8 jam',short:'Supervisi'}, c:{name:'Perjadin Biasa',short:'Perjadin'} };
   const months = BULAN;
-  const defaultYear = '2027';
+  const defaultYear = '2026';
+  const availableYear = year => /^[1-9]\d{3}$/.test(year) && year <= defaultYear;
   const editableAccount = () => editablePerjadin();
   const addOptions = (select, options) => options.forEach(([value,label]) => select.add(new Option(label,value)));
-  const dashboardMonths = new Map();
+  const currentMonth = () => {
+    const now = new Date();
+    return now.getFullYear() + '-' + pad(now.getMonth() + 1);
+  };
   let reports = [];
-  let dashboardMonth = defaultYear + '-01';
-  let sidebarCache;
-  let sidebarDirty = true;
-  let sidebarLoaded = false;
+  let dashboardMonth = currentMonth();
+  let calendarAll = false;
+  let calendarScopeSet = false;
+  let cache = {main:null, activity:null, months:{}};
+  let activeCalendar;
+  let activity;
   let sidebarQueued = false;
-  let displayedActivityVersion;
+  let sidebarGeneration = 0;
+  const sidebarRequests = new Map();
   let dashboardVersion;
   let staffVersion;
   let cacheKey;
-  let scopeKey;
+  let cacheStorage;
   let refreshingActivity = false;
 
-  function readSidebarCache() {
-    if (!sidebarCache) {
-      try { if (cacheKey) sidebarCache = JSON.parse(localStorage.getItem(cacheKey)); } catch (_) {}
-      if (!sidebarCache || typeof sidebarCache.months !== 'object' || !sidebarCache.months) sidebarCache = {activity:null,months:{}};
-    }
-    return sidebarCache;
+  function readCache() {
+    const session = portalOn() ? portal.current() : null;
+    if (!session) return;
+    const key = 'perjadin.portal.dashboard.v2:' + (session.profile.user_id || currentUser.username) + ':' + currentUser.portalRole;
+    if (cacheKey === key) return;
+    if (cacheKey) clear();
+    cacheKey = key;
+    cacheStorage = session.remember ? localStorage : sessionStorage;
+    try {
+      const stored = JSON.parse(cacheStorage.getItem(cacheKey));
+      if (stored && stored.months) cache = stored;
+    } catch (_) {}
   }
 
-  function persistSidebarCache() {
-    try { if (cacheKey) localStorage.setItem(cacheKey, JSON.stringify(sidebarCache)); } catch (_) {}
+  function persistCache() {
+    try { if (cacheKey) cacheStorage.setItem(cacheKey, JSON.stringify(cache)); } catch (_) {}
   }
 
   const columns = [
@@ -377,10 +392,10 @@ const perjadinDashboard = (() => {
 
   function updateYears(selected = get('year').value) {
     const year = get('year');
-    const years = [...new Set([defaultYear, ...reports.map(report => report.date.slice(0, 4)).filter(Boolean)])].sort().reverse();
+    const years = [...new Set([defaultYear, ...reports.map(report => report.date.slice(0, 4)).filter(availableYear)])].sort().reverse();
     year.options.length = 1;
     addOptions(year, years.map(value => [value, value]));
-    year.value = selected;
+    year.value = !selected || years.includes(selected) ? selected : defaultYear;
   }
   updateYears(defaultYear);
   addOptions(get('month'), months.map((month, i) => [pad(i + 1), month]));
@@ -449,7 +464,7 @@ const perjadinDashboard = (() => {
   function renderRanking(filtered) {
     const counts = new Map();
     filtered.forEach(report => {
-      if (report.type === rankingType) counts.set(report.employee, (counts.get(report.employee) || 0) + 1);
+      if (report.type === rankingType && hasEmployee(report.employee)) counts.set(report.employee, (counts.get(report.employee) || 0) + 1);
     });
     const ranked = [...counts].sort(([nameA, countA], [nameB, countB]) => countB - countA || byName(nameA, nameB));
     const countLevels = [...new Set(ranked.map(([, count]) => count))];
@@ -580,11 +595,12 @@ const perjadinDashboard = (() => {
     const query = get('query').value.trim().toLocaleLowerCase('id');
     return reports.filter(report => (
       !report.deleted &&
+      (!report.date || availableYear(report.date.slice(0, 4))) &&
       (!year || report.date.slice(0, 4) === year) &&
       (ignoreMonth || !month || report.date.slice(5, 7) === month) &&
       (!employee || report.employee === employee) &&
       (!type || report.type === type) &&
-      (!query || [report.employee, report.destination, report.title].join(' ').toLocaleLowerCase('id').includes(query))
+      (!query || [reportEmployeeName(report), report.employee, report.destination, report.title].join(' ').toLocaleLowerCase('id').includes(query))
     ));
   }
 
@@ -599,22 +615,14 @@ const perjadinDashboard = (() => {
   }
 
   function renderActivity() {
-    const active = reports.filter(report => !report.deleted);
-    const version = JSON.stringify(active.map(report => [
-      report.id, report.activityAt, report.date, report.endDate
-    ]));
-    if (displayedActivityVersion === version) return;
-    const cache = readSidebarCache();
-    if (cache.activity?.version !== version || !Array.isArray(cache.activity.ids)) {
-      const ids = active.toSorted((a, b) =>
-        (b.activityAt || 0) - (a.activityAt || 0) || byName(b.date, a.date) || byName(b.id, a.id)
-      ).slice(0, 6).map(report => report.id);
-      cache.activity = { version, ids };
-      persistSidebarCache();
+    const list = get('activity-list');
+    const latest = activity?.filter(report => hasEmployee(report.employee) && /^\d{4}-\d{2}-\d{2}$/.test(report.date));
+    list.setAttribute('aria-busy', String(!latest));
+    if (!latest) {
+      list.innerHTML = '<li class="activity-row activity-placeholder" aria-hidden="true"><span class="skeleton"></span><span class="skeleton"></span></li>'.repeat(4);
+      return;
     }
-    const reportsById = new Map(active.map(report => [report.id, report]));
-    const latest = cache.activity.ids.map(id => reportsById.get(id)).filter(Boolean);
-    get('activity-list').innerHTML = latest.length ? latest.map(report => {
+    list.innerHTML = latest.length ? latest.map(report => {
       const cleanName = report.employee.split(',', 1)[0].trim()
         .replace(/^(?:(?:Prof|Dr|Drs|Dra|Ir|Hj|H)\.\s*)+/i, '')
         .replace(/\s+(?:[SM]\.(?:[a-z]+\.)*[a-z]+\.?|A\.Md\.?|Ph\.D\.?)(?=\s|$).*$/i, '');
@@ -623,39 +631,25 @@ const perjadinDashboard = (() => {
       const initials = words.map(word => word[0]).join('').toUpperCase();
       const detail = types[report.type].short + ' ke ' + report.destination + ' · ' + dateRangeLabel(report.date, report.endDate);
       return '<li class="activity-row"><span class="activity-avatar" data-trip-kind="' + report.type + '" aria-hidden="true">' +
-        encode(initials) + '</span><div class="activity-text" title="' + encode(name + ' · ' + detail) +
+        encode(initials) + '</span><div class="activity-text" title="' + encode(report.employee + ' · ' + report.title + ' · ' + detail) +
         '"><span class="activity-name">' + encode(name) + '</span><span class="activity-meta"> · ' +
         encode(detail) + '</span></div></li>';
     }).join('') : '<li class="activity-empty">Belum ada aktivitas laporan.</li>';
-    displayedActivityVersion = version;
   }
 
-  function reportsByCalendarDay(month) {
-    if (dashboardMonths.has(month)) return dashboardMonths.get(month);
+  function reportsByCalendarDay(month, items) {
     const [year, index] = month.split('-').map(Number);
     const lastDay = new Date(Date.UTC(year, index, 0)).getUTCDate();
     const first = month + '-01';
     const last = month + '-' + pad(lastDay);
-    const items = reports.filter(report => includesCalendarMonth(report, month));
-    const version = JSON.stringify(items.map(report => [report.id, report.date, report.endDate]));
-    const cache = readSidebarCache();
-    const storedMonth = cache.months[month];
-    if (storedMonth?.version === version && storedMonth.ids?.length === lastDay && storedMonth.ids.every(Array.isArray)) {
-      const reportsById = new Map(items.map(report => [report.id, report]));
-      const days = storedMonth.ids.map(ids => ids.map(id => reportsById.get(id)).filter(Boolean));
-      dashboardMonths.set(month, days);
-      return days;
-    }
     const days = Array.from({ length: lastDay }, () => []);
     items.forEach(report => {
+      if (!hasEmployee(report.employee) || (!calendarAll && !report.own)) return;
       const end = report.endDate || report.date;
       const startDay = report.date < first ? 1 : Number(report.date.slice(8, 10));
       const endDay = end > last ? lastDay : Number(end.slice(8, 10));
-      for (let day = startDay; day <= endDay; day++) days[day - 1].push(report);
+      for (let day = startDay; day <= endDay; day++) days[day - 1]?.push(report);
     });
-    dashboardMonths.set(month, days);
-    cache.months[month] = { version, ids: days.map(items => items.map(report => report.id)) };
-    persistSidebarCache();
     return days;
   }
 
@@ -664,8 +658,15 @@ const perjadinDashboard = (() => {
     const offset = (start.getUTCDay() + 6) % 7;
     get('dashboard-calendar-month').textContent = calendarMonthFormat.format(start);
     const days = get('dashboard-calendar-days');
+    const calendar = activeCalendar?.month === dashboardMonth ? activeCalendar : null;
+    days.setAttribute('aria-busy', String(!calendar));
+    get('calendar-all').setAttribute('aria-checked', String(calendarAll));
+    if (!calendar) {
+      days.innerHTML = '<span class="skeleton calendar-placeholder" aria-hidden="true"></span>'.repeat(42);
+      return;
+    }
     const activeDay = days.contains(root.activeElement) ? root.activeElement.dataset.calendarDay : null;
-    days.innerHTML = '<span aria-hidden="true"></span>'.repeat(offset) + reportsByCalendarDay(dashboardMonth).map((items, index) => {
+    days.innerHTML = '<span aria-hidden="true"></span>'.repeat(offset) + reportsByCalendarDay(dashboardMonth, calendar.calendar).map((items, index) => {
       const date = dashboardMonth + '-' + pad(index + 1);
       const employees = new Set(items.map(item => item.employee)).size;
       const counts = number.format(employees) + ' pegawai';
@@ -681,32 +682,95 @@ const perjadinDashboard = (() => {
   }
 
   function showCalendarDay(date) {
-    const items = reportsByCalendarDay(date.slice(0,7))[Number(date.slice(8,10)) - 1].toSorted((a,b) =>
+    const month = date.slice(0,7);
+    if (activeCalendar?.month !== month) return;
+    const items = reportsByCalendarDay(month, activeCalendar.calendar)[Number(date.slice(8,10)) - 1].slice().sort((a,b) =>
       byName(a.employee, b.employee) || byName(a.title, b.title)
     );
     const label = calendarDateFormat.format(new Date(date + 'T00:00:00Z'));
-    showDialog('Perjadin · ' + label, items.length ? '<ul class="calendar-detail-list">' + items.map(report =>
-      '<li><strong>' + encode(report.employee) + '</strong><p>' + encode(report.title) +
-      '</p><small>' + types[report.type].short + ' ke ' + encode(report.destination) +
-      ' · ' + dateRangeLabel(report.date, report.endDate) + '</small></li>'
-    ).join('') + '</ul>' : '<p>Tidak ada perjalanan dinas pada tanggal ini.</p>');
+    const employees = new Set(items.map(report => report.employee)).size;
+    const content = items.length ?
+      '<p class="calendar-detail-count">' + number.format(employees) + ' pegawai · ' +
+      number.format(items.length) + ' laporan</p><ul class="calendar-detail-list">' + items.map(report =>
+        '<li data-trip-kind="' + encode(report.type) + '"><strong class="calendar-detail-person">' +
+        encode(report.employee) + '</strong><p class="calendar-detail-title">' + encode(report.title) +
+        '</p><p class="calendar-detail-meta"><strong class="calendar-detail-kind">' + types[report.type].short +
+        '</strong> ke ' + encode(report.destination) + ' <span class="calendar-detail-date">· ' +
+        dateRangeLabel(report.date, report.endDate) + '</span></p></li>'
+      ).join('') + '</ul>' :
+      '<p class="calendar-detail-empty">Tidak ada perjalanan dinas pada tanggal ini.</p>';
+    showDialog('Kalender Perjadin · ' + label, content, true);
   }
 
-  function scheduleSidebar(changed = false) {
-    if (changed) sidebarDirty = true;
-    if (sidebarQueued || !sidebarDirty) return;
-    sidebarQueued = true;
-    const load = () => {
-      sidebarQueued = sidebarDirty = false;
+  function applySidebar(data) {
+    if (data.month !== dashboardMonth) return;
+    activeCalendar = data;
+    if (!calendarScopeSet) {
+      calendarAll = !data.hasOwnCalendar;
+      calendarScopeSet = true;
+    }
+    renderDashboardCalendar();
+  }
+
+  function sidebarError(message) {
+    if (!activity) {
+      const list = get('activity-list');
+      list.setAttribute('aria-busy', 'false');
+      list.innerHTML = '<li class="activity-empty">' + encode(message) + '</li>';
+    }
+    if (activeCalendar?.month !== dashboardMonth) {
+      const days = get('dashboard-calendar-days');
+      days.setAttribute('aria-busy', 'false');
+      days.innerHTML = '<span class="calendar-error">' + encode(message) + '</span>';
+    }
+  }
+
+  function fetchSidebar() {
+    const month = dashboardMonth;
+    if (!portalOn()) {
+      const active = reports.filter(report => !report.deleted && hasEmployee(report.employee) && /^\d{4}-\d{2}-\d{2}$/.test(report.date));
+      activity = active.slice().sort((a,b) => (b.activityAt || 0) - (a.activityAt || 0)).slice(0,6);
       renderActivity();
-      renderDashboardCalendar();
-      sidebarLoaded = true;
+      const myName = state.pegawai.find(pegawai => currentUser?.nip && String(pegawai.nip) === String(currentUser.nip))?.nama;
+      applySidebar({month, hasOwnCalendar:Boolean(myName), calendar:active.filter(report => includesCalendarMonth(report, month))
+        .map(report => ({...report, own:report.employee === myName}))});
+      return Promise.resolve();
+    }
+    const owner = currentUser;
+    const generation = sidebarGeneration;
+    const key = generation + ':' + month;
+    if (sidebarRequests.has(key)) return sidebarRequests.get(key);
+    const cached = cache.months[month];
+    if (cached && activeCalendar !== cached) applySidebar(cached);
+    else if (activeCalendar?.month !== month) renderDashboardCalendar();
+    const request = portal.callApp(API_URL, 'dashboard.sidebar', {month, version:cached?.version}).then(result => {
+      if (owner !== currentUser || generation !== sidebarGeneration) return;
+      if (result.unchanged && cached) return;
+      if (result.month !== month || !Array.isArray(result.activity) || !Array.isArray(result.calendar)) throw Error('Data jadwal tidak lengkap.');
+      const {activity: latest, ...calendar} = result;
+      cache.months[month] = calendar;
+      if (JSON.stringify(latest) !== JSON.stringify(activity)) {
+        cache.activity = activity = latest;
+        renderActivity();
+      }
+      applySidebar(calendar);
+      persistCache();
+    }).finally(() => sidebarRequests.delete(key));
+    sidebarRequests.set(key, request);
+    return request;
+  }
+
+  function scheduleSidebar() {
+    if (sidebarQueued || !currentUser) return;
+    sidebarQueued = true;
+    const owner = currentUser;
+    const load = () => {
+      sidebarQueued = false;
+      if (owner === currentUser) fetchSidebar().catch(error => {
+        if (owner === currentUser) sidebarError(error.message || 'Gagal memuat jadwal.');
+      });
     };
-    if (sidebarLoaded) queueMicrotask(load);
-    else requestAnimationFrame(() => {
-      if ('requestIdleCallback' in window) requestIdleCallback(load, { timeout: 450 });
-      else setTimeout(load, 0);
-    });
+    setTimeout(load, 0);
   }
 
   get('dashboard-calendar').addEventListener('click', event => {
@@ -714,11 +778,16 @@ const perjadinDashboard = (() => {
     if (nav) {
       const [year, month] = dashboardMonth.split('-').map(Number);
       dashboardMonth = new Date(Date.UTC(year, month - 1 + Number(nav.dataset.calendarNav), 1)).toISOString().slice(0,7);
-      renderDashboardCalendar();
+      fetchSidebar().catch(error => sidebarError(error.message || 'Gagal memuat kalender.'));
       return;
     }
     const day = event.target.closest('[data-calendar-day]');
     if (day) showCalendarDay(day.dataset.calendarDay);
+  });
+  get('calendar-all').addEventListener('click', () => {
+    calendarScopeSet = true;
+    calendarAll = !calendarAll;
+    renderDashboardCalendar();
   });
   get('refresh-activity').addEventListener('click', async event => {
     if (refreshingActivity) return;
@@ -732,7 +801,7 @@ const perjadinDashboard = (() => {
       glyph.animate([{ rotate: '0deg' }, { rotate: '360deg' }], { duration: 350, easing: 'ease-out' });
     }
     try {
-      await refreshPerjadinData();
+      await fetchSidebar();
       notify('Aktivitas diperbarui.');
     } catch (error) { toast(error.message,'error'); }
     finally { refreshingActivity = false; button.disabled = false; }
@@ -751,7 +820,7 @@ const perjadinDashboard = (() => {
     const start = (page - 1) * size;
     const items = result.slice(start, start + size);
     reportBody.innerHTML = items.length ? items.map(report => {
-      const employee = encode(nameWithoutTitle(report.employee));
+      const employee = encode(reportEmployeeName(report));
       return '<tr><td class="report-employee" title="' + employee + '">' + employee +
         '</td><td class="report-muted">' + encode(report.title) +
         '</td><td class="report-muted" title="' + encode(report.destination) + '">' + encode(report.destination) +
@@ -772,7 +841,6 @@ const perjadinDashboard = (() => {
     renderOverview(monthPickedOnChart ? filterReports({ ignoreMonth: true }) : filtered);
     renderRanking(filtered);
     renderReports(filtered);
-    scheduleSidebar();
     const deleted = reports.filter(report => report.deleted).length;
     get('trash-count').textContent = deleted;
     get('trash-count').hidden = deleted === 0;
@@ -895,7 +963,8 @@ const perjadinDashboard = (() => {
     });
   }
 
-  function showDialog(title, content) {
+  function showDialog(title, content, calendarDetail = false) {
+    dialog.classList.toggle('calendar-detail', calendarDetail);
     get('dialog-title').textContent = title;
     dialogContent.innerHTML = content;
     if (!dialog.open) dialog.showModal();
@@ -912,34 +981,22 @@ const perjadinDashboard = (() => {
 
   function notify(message) { toast(message); }
 
-  function render() {
-    const nextScope = currentUser && String(currentUser.employeeId || currentUser.username) + ':' + (currentUser.portalRole || currentUser.role);
-    if (scopeKey !== nextScope) {
-      if (cacheKey) clear();
-      scopeKey = nextScope;
-      cacheKey = scopeKey ? 'perjadin.portal.sidebar.v1:' + scopeKey : '';
-    }
-    const projected = state.reports.filter(report => report?.id && Object.hasOwn(types,report.jenis)).map(report => ({
+  function render(snapshot) {
+    const data = snapshot || (portalOn() && !hasPerjadinDetails() ? cache.main : null);
+    const projected = data?.reports || state.reports.filter(report => report?.id && Object.hasOwn(types,report.jenis)).map(report => ({
       id:String(report.id), type:report.jenis, title:String(report.judul_kegiatan || 'Laporan tanpa judul'),
       destination:String(report.tujuan || '—'), employee:String(getPeg(report.pegawai_idx).nama || '—'),
-      employeeIndex:report.pegawai_idx, date:String(report.tgl_berangkat || ''), endDate:String(report.tgl_kembali || report.tgl_berangkat || ''),
-      activityAt:Number(report.updated || report.created || 0), deleted:Boolean(report.deleted), report
+      date:String(report.tgl_berangkat || ''), endDate:String(report.tgl_kembali || report.tgl_berangkat || ''),
+      activityAt:Number(report.updated || report.created || 0), deleted:Boolean(report.deleted)
     }));
-    const nextVersion = JSON.stringify(projected.map(({report,...row}) => row));
+    const nextVersion = JSON.stringify(projected);
     reports = projected;
     if (nextVersion !== dashboardVersion) {
       dashboardVersion = nextVersion;
-      if (!sidebarLoaded) {
-        const latest = reports.reduce((best,row) => !row.deleted && row.date > best && /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : best, '');
-        dashboardMonth = (latest || defaultYear + '-01-01').slice(0,7);
-      }
-      dashboardMonths.clear();
-      displayedActivityVersion = undefined;
-      sidebarDirty = true;
       updateYears();
       syncCombobox(get('year'));
     }
-    const staff = [...new Set(state.pegawai.map(pegawai => pegawai.nama).filter(Boolean))].sort(byName);
+    const staff = [...new Set((data?.staff || state.pegawai.map(pegawai => pegawai.nama)).filter(hasEmployee))].sort(byName);
     const nextStaff = JSON.stringify(staff);
     if (staffVersion !== nextStaff) {
       const select = get('employee');
@@ -959,6 +1016,59 @@ const perjadinDashboard = (() => {
     account.querySelector('small').textContent = ({admin:'Admin',pegawai:'Pegawai',kpa:'KPA'})[currentUser?.portalRole || currentUser?.role] || '';
     updateEditorTab();
     refreshDashboard();
+    if (!portalOn()) scheduleSidebar();
+  }
+
+  async function load() {
+    readCache();
+    const owner = currentUser;
+    const revision = perjadinDataRevision;
+    const cached = cache.main;
+    const markStatus = value => {
+      if (!document.getElementById('v-editor').classList.contains('on')) setSaveStatus(value);
+    };
+    if (cached) render(cached);
+    markStatus(cached ? 'cached' : 'loading');
+    activity = Array.isArray(cache.activity) ? cache.activity : null;
+    renderActivity();
+    const calendar = cache.months[dashboardMonth];
+    if (calendar) applySidebar(calendar);
+    else renderDashboardCalendar();
+    if (cached) scheduleSidebar();
+    let authorized = true;
+    try {
+      const result = await portal.callApp(API_URL, 'dashboard.snapshot', {version:cached?.version});
+      if (owner !== currentUser || revision !== perjadinDataRevision) return;
+      if (!result.unchanged || !cached) {
+        if (!Array.isArray(result.reports) || !Array.isArray(result.staff)) throw Error('Data dasbor tidak lengkap.');
+        cache.main = result;
+        persistCache();
+        render(result);
+      }
+      markStatus('saved');
+    } catch (error) {
+      if (owner !== currentUser) return;
+      if (['FORBIDDEN','AUTH_REQUIRED','SESSION_EXPIRED'].includes(error.code)) {
+        authorized = false;
+        clear();
+        refreshDashboard();
+        sidebarError('Jadwal tidak tersedia untuk sesi ini.');
+      }
+      markStatus('error');
+      toast('Gagal memuat data: ' + error.message,'error');
+    } finally {
+      if (!cached && authorized && owner === currentUser) scheduleSidebar();
+    }
+  }
+
+  function dataChanged() {
+    sidebarGeneration++;
+    render();
+    scheduleSidebar();
+    if (portalOn()) {
+      cache.main = {reports: reports.map(({activityAt,...row}) => row), staff: state.pegawai.map(pegawai => pegawai.nama).filter(Boolean)};
+      persistCache();
+    }
   }
 
   function updateEditorTab() {
@@ -970,18 +1080,22 @@ const perjadinDashboard = (() => {
   }
 
   function clear() {
-    try { if (cacheKey) localStorage.removeItem(cacheKey); } catch (_) {}
+    try { if (cacheKey) cacheStorage.removeItem(cacheKey); } catch (_) {}
     if (dialog.open) dialog.close();
-    dashboardMonths.clear();
-    sidebarCache = displayedActivityVersion = dashboardVersion = staffVersion = scopeKey = cacheKey = undefined;
-    sidebarDirty = true;
-    sidebarLoaded = false;
+    cache = {main:null,activity:null,months:{}};
+    dashboardVersion = staffVersion = cacheKey = cacheStorage = undefined;
+    sidebarGeneration++;
+    activity = activeCalendar = null;
+    dashboardMonth = currentMonth();
+    calendarAll = calendarScopeSet = false;
     reports = [];
     get('query').value = '';
     get('month').value = get('type').value = '';
     get('year').value = defaultYear;
     controls.forEach(syncCombobox);
     resetPage();
+    renderActivity();
+    renderDashboardCalendar();
   }
 
   function copyReport(row) {
@@ -1068,18 +1182,18 @@ const perjadinDashboard = (() => {
       renderRanking(filterReports());
       get('ranking-menu').querySelector('summary').focus();
     }
-    if (panel === 'create' && editableAccount()) newReport();
+    if (panel === 'create' && editableAccount()) withDetails(target, () => newReport());
     else if (panel === 'dashboard') navTo('dash');
     else if (panel === 'editor' && !document.getElementById('v-editor').classList.contains('on')) showTemporary();
-    else if (panel === 'trash' && editableAccount()) navTo('trash');
-    else if (panel === 'staff' && currentUser?.role === 'admin') navTo('peg');
+    else if (panel === 'trash' && editableAccount()) withDetails(target, () => navTo('trash'));
+    else if (panel === 'staff' && currentUser?.role === 'admin') withDetails(target, () => navTo('peg'));
     else if (panel === 'help') openHelp();
     else if (panel === 'ebook') downloadEbook();
     else if (panel === 'portal') leavePerjadinForPortal();
     else if (panel === 'profile') {
       if (portalOn() && window.PortalProfileMedia) window.PortalProfileMedia.open();
       else if (portalOn()) location.assign(PORTAL_BASE + 'portal/');
-      else openSelfEdit();
+      else withDetails(target, () => openSelfEdit());
     } else if (panel === 'logout') openModal('Keluar?', 'Sesi PERJADIN akan ditutup.', doLogout, 'Keluar');
     else if (target?.dataset.resume) {
       dialog.close();
@@ -1087,13 +1201,26 @@ const perjadinDashboard = (() => {
     } else if (id) {
       const row = reports.find(item => item.id === id && !item.deleted);
       if (!row) return;
-      if (target.dataset.action === 'open') openReportView(id);
+      if (target.dataset.action === 'open') withDetails(target, () => openReportView(id));
       else if (editableAccount()) {
-        if (target.dataset.action === 'copy') copyReport(row);
-        else if (target.dataset.action === 'delete') deleteReport(id);
+        if (target.dataset.action === 'copy') withDetails(target, () => {
+          const source = state.reports.find(item => String(item.id) === id && !item.deleted);
+          if (source) copyReport({...row, report:source});
+          else toast('Laporan tidak ditemukan.', 'error');
+        });
+        else if (target.dataset.action === 'delete') withDetails(target, () => deleteReport(id));
         else confirmEdit(id);
       }
     }
+  }
+  async function withDetails(button, run) {
+    const owner = currentUser;
+    button.disabled = true;
+    try {
+      await ensurePerjadinDetails();
+      if (owner === currentUser) run();
+    } catch (error) { if (owner === currentUser) toast(error.message,'error'); }
+    finally { button.disabled = false; }
   }
   root.addEventListener('click', action);
   document.addEventListener('click', event => {
@@ -1109,10 +1236,11 @@ const perjadinDashboard = (() => {
     });
     updateEditorTab();
   }
-  function status(dirty) {
+  function status(mode) {
     const indicator = get('save-status');
-    const label = dirty ? 'Ada isian yang belum disimpan' : 'Tersimpan di server';
-    indicator.classList.toggle('is-dirty',dirty);
+    const label = ({saved:'Tersinkron dengan server', cached:'Data tersimpan. Memeriksa pembaruan.', loading:'Memuat data dari server', saving:'Sedang menyinkronkan',
+      draft:'Ada isian yang belum disimpan', error:'Sinkronisasi gagal'})[mode] || 'Tersinkron dengan server';
+    indicator.classList.toggle('is-dirty',mode !== 'saved' && mode !== 'cached');
     indicator.setAttribute('aria-label',label);
     indicator.dataset.tip = label;
   }
@@ -1121,6 +1249,6 @@ const perjadinDashboard = (() => {
     if (!dialog.dataset.saving) dialog.close();
     return true;
   }
-  return {render,clear,show,status,back,icon,createComboboxes,tripCalendar,bindBackdropDismissal,nameWithoutTitle,
+  return {render,load,clear,show,status,dataChanged,back,icon,createComboboxes,tripCalendar,bindBackdropDismissal,nameWithoutTitle,
     year:() => get('year').value || defaultYear};
 })();

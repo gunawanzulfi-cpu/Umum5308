@@ -2,20 +2,30 @@ const activePerjadinYear = perjadinDashboard.year;
 const signatureAvailability = new Map();
 const listWorkingPerjadin = () => perjadinEditor.drafts();
 let perjadinDataRevision = 0;
+let detailOwner;
+let detailRequest;
 
-async function refreshPerjadinData() {
+function hasPerjadinDetails() {
+  return detailOwner === currentUser && Boolean(currentUser);
+}
+
+function ensurePerjadinDetails() {
   const user = currentUser;
-  const revision = perjadinDataRevision;
-  const records = state.reports;
-  if (!user) return;
-  const data = portalOn() ? await portal.callApp(API_URL,'getAll',{}) : await apiGet('getAll');
-  if (currentUser !== user || revision !== perjadinDataRevision || state.reports !== records) return;
-  if (!Array.isArray(data.reports) || !Array.isArray(data.pegawai)) throw Error('Data terbaru tidak tersedia.');
-  state.pegawai = data.pegawai;
-  state.reports = user.role === 'pegawai' && user.portalRole !== 'kpa' && user.nip
-    ? data.reports.filter(report => String(getPeg(report.pegawai_idx).nip) === String(user.nip))
-    : data.reports;
-  renderDash();
+  if (!user || !portalOn() || hasPerjadinDetails()) return Promise.resolve();
+  if (detailRequest?.user === user) return detailRequest.promise;
+  const promise = portal.callApp(API_URL,'getAll',{}).then(data => {
+    if (currentUser !== user) throw Error('Sesi PERJADIN berubah.');
+    if (!Array.isArray(data.reports) || !Array.isArray(data.pegawai) || !data.me) throw Error('Data laporan tidak tersedia.');
+    state.pegawai = data.pegawai;
+    state.reports = data.reports;
+    user.nip = data.me.nip || '';
+    user.profileMedia = data.me.profileMedia === true;
+    if (!state.currentId) state.currentId = state.reports.find(report => !report.deleted)?.id || null;
+    detailOwner = user;
+    renderDash();
+  }).finally(() => { if (detailRequest?.promise === promise) detailRequest = undefined; });
+  detailRequest = {user,promise};
+  return promise;
 }
 
 function perjadinBookings(report) {
@@ -70,16 +80,25 @@ async function savePerjadinReport(report) {
   if (conflict) throw Error('Tanggal bertabrakan dengan ' + conflict.title + '. Pilih rentang lain.');
   const payload = JSON.parse(JSON.stringify({...report,status:'final',updated:Date.now()}, (key,value) => key.startsWith('_') ? undefined : value));
   const owner = currentUser;
-  const result = await apiPostNet({action:'saveReport',report:payload},0,true);
+  setSaveStatus('saving');
+  let result;
+  try { result = await apiPostNet({action:'saveReport',report:payload},0,true); }
+  catch (error) {
+    if (owner === currentUser) setSaveStatus('error');
+    throw error;
+  }
   if (currentUser !== owner) throw Error('Sesi berubah saat laporan disimpan.');
   const saved = result?.report;
-  if (!saved || saved.id !== report.id) throw Error('Server belum mengonfirmasi penyimpanan laporan.');
+  if (!saved || saved.id !== report.id) {
+    setSaveStatus('error');
+    throw Error('Server belum mengonfirmasi penyimpanan laporan.');
+  }
   const index = state.reports.findIndex(row => row.id === saved.id);
   if (index < 0) state.reports.push(saved);
   else state.reports[index] = saved;
   perjadinDataRevision++;
   setSaveStatus('saved');
-  perjadinDashboard.render();
+  perjadinDashboard.dataChanged();
   prefetchReportImages(saved);
   return saved;
 }
@@ -213,7 +232,7 @@ const perjadinEditor = (() => {
       saveError = '';
       revision++;
       drafts.set(working.id, working);
-      setSaveStatus('saving');
+      setSaveStatus('draft');
       updateDateField();
       updateCommands();
     };
@@ -328,6 +347,7 @@ const perjadinEditor = (() => {
       const version = revision;
       saveError = '';
       saving = true;
+      setSaveStatus('saving');
       field('v-editor').inert = true;
       updateCommands();
       try {
@@ -346,7 +366,7 @@ const perjadinEditor = (() => {
       } catch (error) {
         saveError = error.message;
         drafts.set(report.id,report);
-        setSaveStatus('saving');
+        setSaveStatus('error');
       } finally {
         saving = false;
         field('v-editor').inert = false;
@@ -565,80 +585,201 @@ const perjadinEditor = (() => {
       return { trigger, setValue(value) { input.value = value; sync(); close(); } };
     }
 
+    const activityScopes = {
+      pendataan: {
+        label: 'Pendataan',
+        volume: [
+          amount => `Hasil pendataan di lapangan meliputi ${amount}.`,
+          amount => `Hasil pendataan mencakup keterangan yang diperoleh dari ${amount}.`,
+          amount => `Hasil pendataan yang dihimpun selama kegiatan ini mencakup keterangan dari ${amount}.`
+        ],
+        activity: [
+          { key: 'kunjungan', label: 'Wawancara responden', lines: [
+            'Mewawancarai responden dan mencatat jawaban pada kuesioner sesuai pertanyaan survei.',
+            'Mewawancarai responden secara langsung dan mencatat jawaban sesuai butir pada kuesioner.',
+            'Mewawancarai responden secara langsung untuk memperoleh keterangan yang dibutuhkan dalam pendataan. Pertanyaan yang belum dipahami dijelaskan kembali, lalu jawaban responden dicatat pada bagian kuesioner yang sesuai.'
+          ], action: ['Periksa kelengkapan jawaban', [
+            'Memeriksa kelengkapan jawaban pada kuesioner.',
+            'Meninjau kelengkapan jawaban dan menandai isian yang masih perlu dikonfirmasi.',
+            'Meninjau kembali jawaban yang tercatat pada kuesioner. Butir yang belum lengkap atau masih memerlukan penjelasan ditandai untuk dikonfirmasi pada tindak lanjut berikutnya.'
+          ]] },
+          { key: 'kunjungan_lapangan', label: 'Kunjungan lapangan', lines: [
+            'Mengunjungi lokasi sampel untuk mengumpulkan data langsung dari responden.',
+            'Mengunjungi lokasi sampel untuk menemui responden dan mengumpulkan keterangan sesuai butir pertanyaan pada kuesioner.',
+            'Mendatangi lokasi sampel untuk menemui responden dan menghimpun keterangan secara langsung. Informasi yang disampaikan dicatat pada bagian kuesioner yang sesuai agar hasil kunjungan dapat ditinjau kembali.'
+          ], action: ['Catat hasil kunjungan', [
+            'Mencatat hasil kunjungan lapangan pada catatan pendataan.',
+            'Mencatat hasil kunjungan dan merangkum informasi yang masih perlu dikonfirmasi.',
+            'Merangkum keterangan yang diperoleh selama kunjungan pada catatan lapangan. Informasi yang masih memerlukan penjelasan dicatat agar dapat dikonfirmasi kembali.'
+          ]] },
+          { key: 'kunjungan_ulang', label: 'Kunjungan ulang', lines: [
+            'Melakukan kunjungan ulang untuk melengkapi isian pada kuesioner.',
+            'Kembali menemui responden untuk mengonfirmasi jawaban dan melengkapi isian yang masih kosong.',
+            'Melakukan kunjungan ulang ke lokasi sampel untuk menindaklanjuti pendataan sebelumnya. Wawancara lanjutan difokuskan pada jawaban yang memerlukan konfirmasi dan pertanyaan yang belum terisi pada kuesioner.'
+          ], action: ['Perbarui catatan kunjungan', [
+            'Memperbarui catatan kunjungan dengan keterangan tambahan.',
+            'Memperbarui catatan kunjungan berdasarkan informasi yang diperoleh dari responden.',
+            'Memasukkan keterangan dari kunjungan ulang ke catatan pendataan. Jawaban yang telah dikonfirmasi dicocokkan dengan isian sebelumnya agar perubahan dapat ditelusuri.'
+          ]] }
+        ],
+        obstacles: [
+          { key: 'k_responden', label: 'Responden sulit ditemui', lines: [
+            'Responden belum dapat ditemui saat kunjungan ke lokasi sampel.',
+            'Wawancara belum dapat dilaksanakan karena responden belum dapat ditemui pada waktu kunjungan.',
+            'Responden belum dapat ditemui saat kunjungan ke lokasi sampel. Wawancara belum terlaksana, sehingga keterangan yang diperlukan masih perlu diperoleh.'
+          ], action: ['Jadwalkan kunjungan ulang', [
+            'Menjadwalkan kunjungan ulang bersama responden.',
+            'Menjadwalkan kunjungan ulang sesuai waktu yang disepakati dengan responden.',
+            'Menghubungi responden untuk menyepakati waktu kunjungan berikutnya. Jadwal yang disepakati dicatat agar wawancara dapat dilanjutkan pada kesempatan tersebut.'
+          ]] },
+          { key: 'k_akses', label: 'Akses lokasi sulit', lines: [
+            'Akses menuju lokasi pendataan sulit dijangkau saat kunjungan lapangan.',
+            'Kendala akses menuju lokasi sampel menghambat pelaksanaan kunjungan lapangan.',
+            'Kendala akses muncul dalam perjalanan menuju lokasi sampel. Kondisi tersebut memengaruhi pelaksanaan kunjungan dan perlu dipertimbangkan dalam pengaturan perjalanan berikutnya.'
+          ], action: ['Tinjau rute kunjungan', [
+            'Meninjau rute kunjungan menuju lokasi sampel.',
+            'Meninjau rute yang dapat digunakan untuk kunjungan berikutnya.',
+            'Meninjau akses menuju lokasi sampel dan kemungkinan rute yang dapat dilalui. Rute yang layak digunakan dipertimbangkan saat menyusun rencana kunjungan berikutnya.'
+          ]] }
+        ]
+      },
+      pengawasan: {
+        label: 'Pengawasan',
+        volume: [
+          amount => `Hasil pengawasan di lapangan mencakup pendataan ${amount}.`,
+          amount => `Hasil pengawasan didasarkan pada pemantauan pendataan terhadap ${amount}.`,
+          amount => `Hasil pengawasan dirangkum dari pemantauan tahapan pendataan terhadap ${amount} selama pelaksanaan kegiatan tersebut.`
+        ],
+        activity: [
+          { key: 'awasi_petugas', label: 'Pendampingan pencacahan', lines: [
+            'Mendampingi petugas saat wawancara dengan responden sampel.',
+            'Mendampingi pencacah saat wawancara dan mengamati penerapan prosedur pendataan.',
+            'Mendampingi pencacah selama wawancara berlangsung. Pengamatan difokuskan pada cara menyampaikan pertanyaan, menggali jawaban, dan mencatat keterangan responden sesuai pedoman pendataan.'
+          ], action: ['Bahas hasil pengamatan', [
+            'Membahas hasil pengamatan wawancara bersama pencacah di lapangan.',
+            'Membahas hasil pengamatan wawancara dengan pencacah untuk menyamakan penerapan prosedur pencacahan.',
+            'Meninjau kembali bagian wawancara yang diamati bersama pencacah. Pembahasan difokuskan pada penerapan pedoman ketika menyampaikan pertanyaan dan mencatat jawaban.'
+          ]] },
+          { key: 'pantau_progres', label: 'Pemantauan progres dan kendala', lines: [
+            'Memantau capaian dan kendala pencacahan di lokasi sampel.',
+            'Meninjau capaian pendataan dan mencatat kendala yang disampaikan petugas lapangan.',
+            'Meninjau perkembangan pendataan berdasarkan catatan petugas lapangan. Catatan tersebut digunakan untuk mengidentifikasi bagian pekerjaan yang masih tertunda dan kendala yang perlu ditindaklanjuti.'
+          ], action: ['Tindak lanjuti kendala', [
+            'Menyepakati tindak lanjut atas kendala bersama petugas lapangan.',
+            'Menyepakati langkah tindak lanjut atas kendala yang dicatat selama pemantauan.',
+            'Meninjau kendala yang dicatat selama pemantauan bersama petugas lapangan. Langkah penanganan disepakati sesuai jenis kendala dan pekerjaan pendataan yang masih tertunda.'
+          ]] },
+          { key: 'arahan_teknis', label: 'Arahan teknis', lines: [
+            'Memberikan arahan teknis kepada petugas lapangan terkait pengisian kuesioner.',
+            'Memberikan arahan teknis kepada pencacah mengenai penerapan konsep dan pencatatan jawaban pada kuesioner.',
+            'Membahas pertanyaan teknis yang dihadapi pencacah selama pendataan. Arahan mencakup penerapan konsep dan cara mencatat keterangan responden pada bagian kuesioner yang sesuai.'
+          ], action: ['Catat arahan', [
+            'Mencatat arahan teknis bagi petugas lapangan.',
+            'Mencatat arahan yang telah diberikan sebagai acuan bagi petugas lapangan.',
+            'Merangkum arahan teknis yang diberikan selama pengawasan. Catatan difokuskan pada konsep atau bagian pengisian kuesioner yang perlu dijadikan acuan oleh petugas lapangan.'
+          ]] }
+        ],
+        obstacles: [
+          { key: 'prosedur', label: 'Prosedur belum seragam', lines: [
+            'Penerapan prosedur belum seragam di antara pencacah.',
+            'Pengawasan menemukan perbedaan penerapan prosedur di antara petugas lapangan.',
+            'Pengamatan terhadap kegiatan lapangan menunjukkan bahwa petugas menerapkan bagian tertentu dari prosedur dengan cara yang berbeda. Bagian tersebut perlu dibahas bersama agar pelaksanaannya mengacu pada pedoman yang sama.'
+          ], action: ['Samakan penerapan prosedur', [
+            'Menyamakan penerapan prosedur berdasarkan pedoman pendataan.',
+            'Membahas kembali bagian prosedur yang diterapkan berbeda oleh petugas lapangan.',
+            'Membahas kembali perbedaan penerapan prosedur bersama petugas lapangan. Pedoman kegiatan digunakan sebagai acuan untuk menyepakati cara kerja yang seragam.'
+          ]] },
+          { key: 'jadwal', label: 'Jadwal pencacahan bergeser', lines: [
+            'Jadwal pencacahan di lokasi sampel bergeser dari rencana awal.',
+            'Waktu pencacahan berubah sehingga jadwal pengawasan perlu disesuaikan.',
+            'Waktu pelaksanaan pencacahan berubah dari jadwal yang telah direncanakan. Perubahan ini perlu diperhitungkan dalam penjadwalan pendampingan dan pemantauan kegiatan berikutnya.'
+          ], action: ['Koordinasikan jadwal baru', [
+            'Mengoordinasikan penyesuaian jadwal dengan petugas lapangan.',
+            'Mengoordinasikan jadwal pengawasan yang telah disesuaikan dengan petugas lapangan.',
+            'Mencocokkan waktu pengawasan dengan perubahan jadwal pencacahan di lapangan. Jadwal hasil koordinasi kemudian disampaikan kepada petugas yang terlibat.'
+          ]] }
+        ]
+      },
+      pemeriksaan: {
+        label: 'Pemeriksaan',
+        volume: [
+          amount => `Hasil pemeriksaan mencakup penelaahan atas isian dari ${amount}.`,
+          amount => `Hasil pemeriksaan didasarkan pada penelaahan isian yang diperoleh dari ${amount}.`,
+          amount => `Hasil pemeriksaan dirangkum berdasarkan penelaahan terhadap isian dari ${amount} yang masuk dalam cakupan kegiatan ini.`
+        ],
+        activity: [
+          { key: 'periksa_dok', label: 'Cek kelengkapan', lines: [
+            'Memeriksa kelengkapan isian kuesioner hasil pendataan.',
+            'Memeriksa kelengkapan isian kuesioner dan menandai bagian yang masih perlu dilengkapi.',
+            'Menelaah seluruh bagian kuesioner yang wajib diisi. Isian yang masih kosong atau belum lengkap ditandai agar petugas pendataan dapat menindaklanjutinya.'
+          ], action: ['Minta dilengkapi', [
+            'Meminta petugas melengkapi isian yang masih kosong.',
+            'Mengembalikan isian yang belum lengkap kepada petugas pendataan untuk ditindaklanjuti.',
+            'Menyampaikan bagian kuesioner yang belum lengkap kepada petugas pendataan. Butir yang perlu ditindaklanjuti ditandai agar petugas mengetahui informasi yang masih diperlukan.'
+          ]] },
+          { key: 'periksa_konsistensi', label: 'Cek kewajaran dan konsistensi', lines: [
+            'Menelaah kewajaran dan konsistensi isian pada kuesioner.',
+            'Memeriksa kewajaran jawaban dan membandingkan isian pada butir yang saling berkaitan.',
+            'Menelaah jawaban berdasarkan konsep dan kondisi yang dicatat dalam kuesioner. Jawaban yang saling berkaitan dibandingkan untuk menandai perbedaan atau isian yang perlu dikonfirmasi kembali.'
+          ], action: ['Klarifikasi isian', [
+            'Meminta klarifikasi atas isian yang belum wajar.',
+            'Meminta klarifikasi kepada petugas pendataan atas isian yang masih perlu dikonfirmasi.',
+            'Menyampaikan isian yang memerlukan klarifikasi kepada petugas pendataan. Keterangan yang diperoleh digunakan untuk meninjau kembali kewajaran jawaban dan kesesuaiannya dengan butir yang berkaitan.'
+          ]] },
+          { key: 'konfirmasi_isian', label: 'Konfirmasi isian', lines: [
+            'Mengonfirmasi isian yang meragukan kepada petugas pendataan.',
+            'Mengonfirmasi isian yang meragukan kepada petugas pendataan dan mencatat klarifikasinya.',
+            'Menindaklanjuti isian yang belum dapat dipastikan dengan meminta klarifikasi kepada petugas pendataan. Keterangan hasil konfirmasi dicatat sebagai dasar penelaahan kembali pada bagian isian yang bersangkutan.'
+          ], action: ['Catat hasil klarifikasi', [
+            'Mencatat hasil klarifikasi isian yang diperiksa.',
+            'Mencatat hasil klarifikasi pada bagian isian yang diperiksa.',
+            'Mendokumentasikan keterangan hasil klarifikasi pada butir yang diperiksa. Catatan tersebut menjadi rujukan apabila isian perlu ditelaah kembali.'
+          ]] }
+        ],
+        obstacles: [
+          { key: 'isian_kurang', label: 'Isian belum lengkap', lines: [
+            'Sebagian isian kuesioner hasil pendataan belum lengkap.',
+            'Pemeriksaan menemukan bagian kuesioner yang masih kosong atau belum lengkap.',
+            'Pada saat penelaahan kuesioner, petugas menemukan butir yang belum terisi lengkap. Bagian tersebut masih memerlukan informasi tambahan sebelum dapat ditelaah lebih lanjut.'
+          ], action: ['Lengkapi isian', [
+            'Meminta kelengkapan isian pada butir terkait.',
+            'Meminta petugas pendataan menindaklanjuti butir yang belum terisi lengkap.',
+            'Menyerahkan daftar butir yang belum terisi lengkap kepada petugas pendataan. Informasi tambahan dapat dikonfirmasi kembali sebelum kuesioner diperiksa lebih lanjut.'
+          ]] },
+          { key: 'k_data', label: 'Data tidak konsisten', lines: [
+            'Terdapat isian yang belum konsisten pada butir terkait.',
+            'Pemeriksaan menemukan ketidaksesuaian di antara beberapa butir isian yang saling berkaitan.',
+            'Saat membandingkan butir kuesioner yang saling berkaitan, petugas menemukan jawaban yang belum sejalan. Bagian tersebut perlu diklarifikasi sebelum hasil pemeriksaan dilanjutkan.'
+          ], action: ['Konfirmasi perbedaan', [
+            'Mengonfirmasi perbedaan isian kepada pihak terkait.',
+            'Mengonfirmasi perbedaan isian kepada petugas pendataan atau pihak terkait.',
+            'Menunjukkan butir yang belum konsisten kepada petugas pendataan atau pihak yang memiliki informasi terkait. Keterangan hasil konfirmasi dicatat sebagai dasar penelaahan ulang.'
+          ]] }
+        ]
+      }
+    };
+
     function installLocalActivityEditor() {
       const panel = field('keg-modal-bg');
-      const scopeDefinitions = {
-        pendataan: {
-          label: 'Pendataan', phrase: 'Melakukan pendataan terhadap', zero: 'yang berhasil didata',
-          topics: ['kunjungan', 'mutakhir', 'koord_desa', 'evaluasi', 'k_responden', 'isian_kurang', 'k_akses', 'k_cuaca']
-        },
-        pengawasan: {
-          label: 'Pengawasan', phrase: 'Melakukan pengawasan kegiatan yang mencakup', zero: 'yang tercakup dalam pengawasan',
-          topics: ['awasi_petugas', 'supervisi', 'observasi', 'evaluasi', 'qc', 'prosedur', 'jadwal', 'k_akses', 'k_cuaca']
-        },
-        pemeriksaan: {
-          label: 'Pemeriksaan', phrase: 'Melakukan pemeriksaan terhadap', zero: 'yang selesai diperiksa',
-          topics: ['periksa_dok', 'cocok', 'duplikat', 'qc', 'evaluasi', 'k_data', 'isian_kurang', 'bukti']
-        }
-      };
-      const defaults = {
-        koord_desa: ['Konfirmasi rencana kunjungan', 'Melakukan koordinasi dengan aparat setempat mengenai pelaksanaan pendataan.', 'Mengonfirmasi jadwal dan wilayah yang akan dikunjungi.'],
-        awasi_petugas: ['Berikan arahan teknis', 'Mengawasi pelaksanaan tugas petugas di lapangan.', 'Memberikan arahan teknis kepada petugas berdasarkan hasil pengawasan.'],
-        supervisi: ['Bahas temuan supervisi', 'Melaksanakan supervisi terhadap proses pencacahan di lapangan.', 'Membahas temuan supervisi bersama petugas untuk menentukan tindak lanjut.'],
-        periksa_dok: ['Periksa kembali isian', 'Memeriksa kelengkapan dokumen atau kuesioner pendataan.', 'Memeriksa kembali bagian isian yang perlu diklarifikasi.'],
-        qc: ['Catat temuan untuk pengecekan', 'Melakukan pengecekan kualitas isian sesuai pedoman kegiatan.', 'Mencatat temuan untuk pengecekan lanjutan.'],
-        evaluasi: ['Susun rekap temuan', 'Melakukan evaluasi atas pelaksanaan kegiatan dan meninjau catatan lapangan.', 'Menyusun rekap temuan sebagai bahan tindak lanjut.'],
-        k_responden: ['Jadwalkan kunjungan ulang', 'Responden belum berhasil ditemui pada saat kunjungan.', 'Menjadwalkan kunjungan ulang untuk menemui responden.'],
-        k_data: ['Klarifikasi data', 'Terdapat isian yang belum konsisten antarbagian dokumen.', 'Mengklarifikasi isian yang belum konsisten kepada pihak terkait.'],
-        k_akses: ['Sesuaikan rute', 'Akses menuju lokasi kegiatan sulit dijangkau.', 'Menyesuaikan rute menuju lokasi kegiatan.'],
-        k_cuaca: ['Sesuaikan jadwal', 'Kondisi cuaca atau kondisi lapangan menghambat pelaksanaan kegiatan.', 'Menyesuaikan jadwal kegiatan berdasarkan kondisi lapangan.']
-      };
-      const bank = Object.fromEntries(Object.entries(KEG_CATS).map(([key, item]) => {
-        const [action, description, solution] = defaults[key];
-        return [key, { ...item, action, uraian: [description, ...item.uraian], solusi: [solution, ...item.solusi] }];
-      }));
-      function addTopic(key, label, grup, action, uraian, solusi) {
-        bank[key] = { label, grup, action, uraian, solusi };
-      }
-      addTopic('kunjungan', 'Kunjungan responden', 'keg', 'Catat hasil kunjungan',
-        ['Melakukan kunjungan untuk memperoleh informasi dari responden.', 'Mengunjungi responden untuk melaksanakan pendataan sesuai jadwal.'],
-        ['Mencatat hasil kunjungan pada catatan lapangan.', 'Memperbarui catatan kunjungan berdasarkan informasi yang diperoleh.']);
-      addTopic('mutakhir', 'Pemutakhiran daftar', 'keg', 'Verifikasi perubahan daftar',
-        ['Memutakhirkan daftar berdasarkan informasi yang diperoleh di lapangan.', 'Meninjau dan memperbarui daftar pendataan sesuai kondisi di lapangan.'],
-        ['Memeriksa kembali perubahan pada daftar sebelum digunakan.', 'Meneliti entri yang berubah dan mencatat sumber informasinya.']);
-      addTopic('observasi', 'Observasi prosedur', 'keg', 'Berikan umpan balik',
-        ['Mengamati penerapan prosedur kerja selama kegiatan berlangsung.', 'Meninjau pelaksanaan prosedur pada kegiatan yang diamati.'],
-        ['Menyampaikan umpan balik berdasarkan hasil pengamatan.', 'Membahas penerapan prosedur dengan petugas yang bersangkutan.']);
-      addTopic('cocok', 'Pencocokan data', 'keg', 'Tandai perbedaan',
-        ['Mencocokkan isian dengan data atau dokumen pendukung yang tersedia.', 'Membandingkan isian pendataan dengan sumber pembanding.'],
-        ['Menandai perbedaan isian yang perlu diperiksa kembali.', 'Mencatat bagian yang belum cocok untuk pemeriksaan lanjutan.']);
-      addTopic('duplikat', 'Pemeriksaan duplikasi', 'keg', 'Telusuri entri serupa',
-        ['Memeriksa kemungkinan entri ganda pada daftar pendataan.', 'Menelusuri kemiripan antarentri untuk memeriksa kemungkinan duplikasi.'],
-        ['Menelusuri entri serupa sebelum menetapkan koreksi.', 'Meninjau kembali entri yang terindikasi ganda.']);
-      addTopic('isian_kurang', 'Isian belum lengkap', 'kendala', 'Lengkapi isian',
-        ['Sebagian isian masih perlu dilengkapi.', 'Ditemukan bagian isian yang belum terisi lengkap.'],
-        ['Menindaklanjuti isian yang belum lengkap kepada pihak terkait.', 'Menghubungi pihak terkait untuk melengkapi informasi yang diperlukan.']);
-      addTopic('prosedur', 'Penerapan prosedur belum seragam', 'kendala', 'Samakan pemahaman prosedur',
-        ['Ditemukan perbedaan penerapan prosedur antarpetugas.', 'Penerapan prosedur pada kegiatan yang diamati belum seragam.'],
-        ['Membahas kembali prosedur untuk menyamakan pemahaman petugas.', 'Memberikan penjelasan ulang mengenai bagian prosedur yang diterapkan berbeda.']);
-      addTopic('jadwal', 'Jadwal kegiatan bergeser', 'kendala', 'Koordinasikan jadwal baru',
-        ['Pelaksanaan kegiatan mengalami pergeseran jadwal.', 'Waktu pelaksanaan kegiatan berbeda dari jadwal awal.'],
-        ['Mengoordinasikan penyesuaian jadwal dengan petugas terkait.', 'Menyampaikan perubahan jadwal kepada pihak yang terlibat.']);
-      addTopic('bukti', 'Dokumen pendukung belum tersedia', 'kendala', 'Minta dokumen pendukung',
-        ['Dokumen pendukung untuk sebagian isian belum tersedia.', 'Sebagian isian belum dapat diperiksa karena dokumen pendukungnya belum tersedia.'],
-        ['Meminta dokumen pendukung yang diperlukan untuk pemeriksaan.', 'Menghubungi pihak terkait untuk memperoleh dokumen pembanding.']);
+      const units = ['Responden', 'Rumah tangga', 'Keluarga', 'SLS', 'BS'];
+      const bullet = '• ';
+      const variants = ['Ringkas', 'Standar', 'Lengkap'];
+      const topicsByKey = new Map(Object.values(activityScopes).flatMap(scope => [...scope.activity, ...scope.obstacles])
+        .map(topic => [topic.key, topic]));
+      const selectedTopics = new Set();
+      let editRow;
+      let detachedVolume;
 
-      const units = ['Rumah tangga', 'Responden', 'Keluarga', 'SLS', 'BS'];
       const time = field('keg-time-wrap');
       const controls = document.createElement('div');
       controls.className = 'local-keg-controls';
       controls.innerHTML = '<fieldset id="local-keg-scope" class="local-keg-scope"><legend>Cakupan kegiatan</legend>' +
-        '<div class="local-keg-choices">' + Object.entries(scopeDefinitions).map(([key, scope]) =>
+        '<div class="local-keg-choices">' + Object.entries(activityScopes).map(([key, scope]) =>
           '<label><input type="radio" name="local-keg-scope" value="' + key + '"> ' + scope.label + '</label>'
         ).join('') + '</div></fieldset>' +
-        '<div class="local-keg-volume-grid" id="local-keg-volume"><label>Volume<input id="local-keg-count" type="number" step="1" min="0" inputmode="numeric"></label>' +
+        '<div class="local-keg-volume-grid"><label>Volume<input id="local-keg-count" type="number" step="1" min="0" inputmode="numeric"></label>' +
         '<div id="local-unit" class="local-unit"><label for="local-unit-trigger">Satuan</label><input id="local-keg-unit" type="hidden">' +
-        '<button id="local-unit-trigger" class="local-unit-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="local-unit-options"><span>Pilih satuan</span>' +
+        '<button id="local-unit-trigger" class="local-unit-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="local-unit-options"><span></span>' +
         '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>' +
         '<div id="local-unit-menu" class="local-unit-menu" hidden><input id="local-unit-search" type="text" role="combobox" aria-label="Cari atau ketik satuan" aria-autocomplete="list" ' +
         'aria-expanded="false" aria-controls="local-unit-options" autocomplete="off" maxlength="60" placeholder="Cari atau ketik satuan">' +
@@ -650,127 +791,204 @@ const perjadinEditor = (() => {
       field('keg-w2').setAttribute('aria-label', 'Jam selesai');
       field('keg-tgl').setAttribute('aria-label', 'Tanggal kegiatan');
 
-      const selection = { topics: new Set(), variants: {}, generated: '' };
-      const mas = field('keg-mas');
-      const sol = field('keg-sol');
-      const variantsMarkup = target => '<details id="local-' + target + '-variants" class="local-keg-details" hidden>' +
-        '<summary>Variasi kalimat terakhir</summary><div></div></details>';
-      mas.closest('.keg-field').querySelector('label').htmlFor = 'keg-mas';
-      sol.closest('.keg-field').querySelector('label').htmlFor = 'keg-sol';
-      mas.closest('.keg-field').querySelector('.keg-quick').innerHTML =
-        '<details id="local-keg-activities" class="local-keg-details" open><summary>Tambah cepat • Kegiatan</summary><div class="keg-chip-row"></div></details>' +
-        '<details id="local-keg-obstacles" class="local-keg-details keg-obstacles"><summary>Tambah cepat • Kendala lapangan</summary><div class="keg-chip-row"></div></details>' +
-        '<p id="local-keg-topics-hint" class="keg-hint">Pilih cakupan untuk menampilkan saran.</p>' + variantsMarkup('mas');
-      sol.closest('.keg-field').querySelector('.keg-quick').innerHTML =
-        '<div class="keg-quick-title">Saran tindak lanjut</div><div class="keg-chip-row" id="local-keg-actions"></div>' +
-        '<p id="local-keg-actions-hint" class="keg-hint">Pilih kegiatan atau kendala untuk melihat saran yang terkait.</p>' + variantsMarkup('sol');
-      sol.closest('.keg-field').querySelector(':scope > .keg-hint')?.remove();
-
       const scopeRadios = [...field('local-keg-scope').querySelectorAll('input')];
       const chosenScope = () => scopeRadios.find(radio => radio.checked)?.value || '';
-      const visibleTopics = () => scopeDefinitions[chosenScope()]?.topics || [];
+      const currentScope = () => activityScopes[chosenScope()];
       const volumeInput = field('local-keg-count');
       const unitInput = field('local-keg-unit');
       const unitControl = installUnitCombobox(units);
+      const volumePreview = field('local-keg-volume-line');
       const error = field('local-keg-error');
-      volumeInput.addEventListener('beforeinput', event => {
-        if (event.data && /\D/.test(event.data)) event.preventDefault();
-      });
+      const editors = {};
 
-      function volumeSentence(scope, count, unit) {
-        const definition = scopeDefinitions[scope];
-        if (!definition || !Number.isSafeInteger(count) || count < 0 || !unit) return '';
-        const suffix = units.indexOf(unit) >= 0 && unit !== 'BS' && unit !== 'SLS' ? unit.toLocaleLowerCase('id') : unit;
-        return count === 0 ? 'Belum ada ' + suffix + ' ' + definition.zero + '.' :
-          definition.phrase + ' ' + count.toLocaleString('id') + ' ' + suffix + '.';
-      }
-
-      function showVariants(target, reset = false) {
-        const variants = field('local-' + target + '-variants');
-        const entry = selection.variants[target];
-        variants.hidden = !entry;
-        if (reset || !entry) variants.open = false;
-        variants.lastElementChild.replaceChildren();
-        if (!entry) return;
-        entry.options.forEach((line, index) => {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'local-keg-variant';
-          button.textContent = line;
-          button.setAttribute('aria-pressed', index === entry.index);
-          button.onclick = () => {
-            const input = field('keg-' + target);
-            const items = _kegItems(input.value);
-            const previous = items.lastIndexOf(entry.options[entry.index]);
-            if (previous < 0) {
-              error.textContent = 'Kalimat sebelumnya sudah diedit. Pilih Tambah Cepat untuk memasukkan kalimat baru.';
-              return;
-            }
-            error.textContent = '';
-            items[previous] = line;
-            input.value = _kegRenderItems(items);
-            entry.index = index;
-            variants.lastElementChild.querySelectorAll('button').forEach((choice, i) =>
-              choice.setAttribute('aria-pressed', index === i));
-          };
-          variants.lastElementChild.append(button);
-        });
-      }
-
-      function insertTopic(key, target) {
-        const item = bank[key];
-        const options = target === 'mas' ? item.uraian : item.solusi;
+      function createPointEditor(target, texts) {
         const input = field('keg-' + target);
-        const lines = _kegItems(input.value);
-        const existing = options.findIndex(line => lines.includes(line));
-        if (existing < 0) lines.push(options[0]);
-        input.value = _kegRenderItems(lines);
-        selection.variants[target] = { options, index: Math.max(0, existing) };
-        showVariants(target, true);
-        error.textContent = '';
-        if (target === 'mas') {
-          selection.topics.add(key);
-          renderActions();
-        }
+        const group = field('local-' + target + '-variants');
+        const editor = { input, group, texts, points: new Map(), variant: 1, radios: [] };
+        editor.radios = variants.map((label, index) => {
+          const choice = document.createElement('label');
+          const radio = document.createElement('input');
+          radio.type = 'radio';
+          radio.name = 'local-' + target + '-variant';
+          radio.value = String(index);
+          const caption = document.createElement('span');
+          caption.textContent = label;
+          choice.append(radio, caption);
+          group.append(choice);
+          radio.onchange = () => applyVariant(editor, index);
+          return radio;
+        });
+        group.hidden = false;
+        input.addEventListener('input', () => {
+          if (forgetEditedPoints(editor)) renderChips();
+          error.textContent = '';
+        });
+        input.addEventListener('keydown', event => {
+          if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+          event.preventDefault();
+          const index = input.selectionStart;
+          if (!input.value) input.setRangeText(bullet, 0, 0, 'end');
+          else input.setRangeText('\n' + bullet, index, input.selectionEnd, 'end');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        return editor;
       }
 
-      function chip(key, target) {
-        const item = bank[key];
+      function uniqueIndex(lines, value) {
+        const index = lines.indexOf(value);
+        return index >= 0 && index === lines.lastIndexOf(value) ? index : -1;
+      }
+
+      function forgetEditedPoints(editor) {
+        const lines = editor.input.value.split('\n');
+        let changed = false;
+        for (const [key, text] of editor.points) {
+          if (uniqueIndex(lines, text) >= 0) continue;
+          editor.points.delete(key);
+          changed = true;
+        }
+        return changed;
+      }
+
+      function applyVariant(editor, index) {
+        forgetEditedPoints(editor);
+        const lines = editor.input.value.split('\n');
+        const before = lines.slice();
+        for (const [key, text] of editor.points) {
+          const next = bullet + editor.texts(topicsByKey.get(key))[index];
+          lines[uniqueIndex(before, text)] = next;
+          editor.points.set(key, next);
+        }
+        const scroll = editor.input.scrollTop;
+        editor.variant = index;
+        editor.input.value = lines.join('\n');
+        editor.input.scrollTop = scroll;
+        if (editor === editors.mas) updateVolumePreview();
+        renderChips();
+      }
+
+      function togglePoint(editor, topic) {
+        forgetEditedPoints(editor);
+        const lines = editor.input.value.split('\n');
+        const previous = editor.points.get(topic.key);
+        if (previous) {
+          lines.splice(uniqueIndex(lines, previous), 1);
+          editor.input.value = lines.join('\n');
+          editor.points.delete(topic.key);
+          return false;
+        }
+        const text = bullet + editor.texts(topic)[editor.variant];
+        if (lines.includes(text)) return null;
+        const source = editor.input.value;
+        const separator = source && !source.endsWith('\n') ? '\n' : '';
+        editor.input.value = source + separator + text;
+        editor.input.scrollTop = editor.input.scrollHeight;
+        editor.points.set(topic.key, text);
+        return true;
+      }
+
+      function chip(topic, editor, label, warning) {
+        const selected = editor.points.has(topic.key);
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'keg-chip' + (target === 'mas' && item.grup === 'kendala' ? ' keg-chip-warn' : '');
-        button.textContent = '+ ' + (target === 'mas' ? item.label : item.action);
-        button.onclick = () => insertTopic(key, target);
+        button.className = 'keg-chip' + (warning ? ' keg-chip-warn' : '');
+        button.setAttribute('aria-pressed', String(selected));
+        button.dataset.topicKey = topic.key;
+        if (warning && editor === editors.sol) button.setAttribute('aria-label', label + ', saran untuk kendala');
+        const mark = document.createElement('span');
+        mark.className = 'local-keg-chip-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = selected ? '✓' : '+';
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        button.append(mark, caption);
+        button.onclick = () => {
+          const added = togglePoint(editor, topic);
+          if (editor === editors.mas) {
+            if (added === true) selectedTopics.add(topic.key);
+            if (added === false) selectedTopics.delete(topic.key);
+          }
+          error.textContent = '';
+          renderChips();
+        };
         return button;
       }
 
-      function renderActions() {
-        const selected = visibleTopics().filter(key => selection.topics.has(key));
-        field('local-keg-actions').replaceChildren(...selected.map(key => chip(key, 'sol')));
-        field('local-keg-actions-hint').hidden = Boolean(selected.length);
+      function replaceChips(container, buttons) {
+        const focusedKey = container.contains(document.activeElement) ? document.activeElement.dataset.topicKey : '';
+        container.replaceChildren(...buttons);
+        buttons.find(button => button.dataset.topicKey === focusedKey)?.focus({ preventScroll: true });
       }
 
-      function renderTopics() {
-        const topics = visibleTopics();
-        for (const [id, group] of [['local-keg-activities', 'keg'], ['local-keg-obstacles', 'kendala']]) {
-          const details = field(id);
-          details.hidden = !topics.length;
-          details.lastElementChild.replaceChildren(...topics.filter(key => bank[key].grup === group).map(key => chip(key, 'mas')));
+      function renderChips() {
+        const scope = currentScope();
+        const activities = scope?.activity || [];
+        const obstacles = scope?.obstacles || [];
+        const activityPanel = field('local-keg-activities');
+        const obstaclePanel = field('local-keg-obstacles');
+        activityPanel.hidden = !activities.length;
+        obstaclePanel.hidden = !obstacles.length;
+        replaceChips(activityPanel.lastElementChild, activities.map(topic => chip(topic, editors.mas, topic.label, false)));
+        replaceChips(obstaclePanel.lastElementChild, obstacles.map(topic => chip(topic, editors.mas, topic.label, true)));
+        const suggestions = [...activities, ...obstacles].filter(topic => selectedTopics.has(topic.key) || editors.sol.points.has(topic.key));
+        replaceChips(field('local-keg-actions'), suggestions.map(topic => chip(topic, editors.sol, topic.action[0], obstacles.includes(topic))));
+        field('local-keg-topics-hint').hidden = Boolean(scope);
+        field('local-keg-actions-hint').hidden = Boolean(suggestions.length);
+      }
+
+      function getVolumeSentence() {
+        const scope = currentScope();
+        const count = volumeInput.valueAsNumber;
+        if (!scope || !Number.isSafeInteger(count) || count <= 0) return '';
+        const unit = unitInput.value.trim() || units[0];
+        if (editRow?.kalimat_volume && !detachedVolume && Number(editRow.volume) === count &&
+            editRow.satuan === unit && editRow.cakupan === chosenScope() &&
+            (editRow.variasi_kegiatan?.mas?.index ?? 1) === editors.mas.variant) return '';
+        const displayUnit = units.includes(unit) && unit !== 'SLS' && unit !== 'BS' ? unit.toLocaleLowerCase('id') : unit;
+        return scope.volume[editors.mas.variant](count.toLocaleString('id-ID') + ' ' + displayUnit);
+      }
+
+      function updateVolumePreview() {
+        const sentence = getVolumeSentence();
+        volumePreview.hidden = !sentence;
+        volumePreview.lastElementChild.textContent = sentence ? bullet + sentence : '';
+      }
+
+      function restorePoints(editor, lines, saved) {
+        const index = [0, 1, 2].includes(saved?.index) ? saved.index : 1;
+        const keys = Array.isArray(saved?.keys) ? saved.keys : [];
+        editor.input.value = lines.map(text => bullet + text).join('\n');
+        editor.points.clear();
+        editor.variant = index;
+        editor.radios[index].checked = true;
+        editor.input.scrollTop = 0;
+        for (const topicKey of keys) {
+          const topic = topicsByKey.get(topicKey);
+          if (!topic) continue;
+          const text = editor.texts(topic)[index];
+          if (uniqueIndex(lines, text) >= 0) editor.points.set(topic.key, bullet + text);
         }
-        field('local-keg-topics-hint').hidden = Boolean(topics.length);
-        renderActions();
-        error.textContent = '';
       }
 
+      editors.mas = createPointEditor('mas', topic => topic.lines);
+      editors.sol = createPointEditor('sol', topic => topic.action[1]);
+      volumeInput.addEventListener('beforeinput', event => {
+        if (event.data && /\D/.test(event.data)) event.preventDefault();
+      });
       scopeRadios.forEach(radio => {
         radio.onchange = () => {
-          selection.variants = {};
-          showVariants('mas', true);
-          showVariants('sol', true);
-          renderTopics();
+          error.textContent = '';
+          renderChips();
+          updateVolumePreview();
         };
       });
-      [volumeInput, unitInput].forEach(input => input.addEventListener('input', () => { error.textContent = ''; }));
+      for (const input of [volumeInput, unitInput]) {
+        input.addEventListener('input', () => {
+          error.textContent = '';
+          updateVolumePreview();
+        });
+      }
+
       function showRowScope(timeLabel, scope) {
         if (!timeLabel || !scope) return;
         const badge = document.createElement('span');
@@ -781,86 +999,77 @@ const perjadinEditor = (() => {
       const originalRenderRows = renderKegBody;
       renderKegBody = function () {
         originalRenderRows();
-        const list = field('keg-list');
         const rows = currentReport()?.kegiatan || [];
-        list.querySelectorAll('.keg-card-time').forEach((timeLabel, index) => {
-          showRowScope(timeLabel, scopeDefinitions[rows[index]?.cakupan]);
+        field('keg-list').querySelectorAll('.keg-card-time').forEach((timeLabel, index) => {
+          showRowScope(timeLabel, activityScopes[rows[index]?.cakupan]);
         });
       };
 
       openKegModal = rememberModalValues(function (index) {
         originalOpenKegModal(index);
         if (!panel.classList.contains('on')) return;
-        const row = currentReport()?.kegiatan?.[index];
-        if (!row && !currentReport().kegiatan.length && currentReport().jenis !== 'c') {
+        const rows = currentReport().kegiatan;
+        editRow = rows[index];
+        if (!editRow && !rows.length && currentReport().jenis !== 'c') {
           field('keg-w1').value = '08:00';
           field('keg-w2').value = '12:00';
         }
-        scopeRadios.forEach(radio => { radio.checked = radio.value === row?.cakupan; });
-        volumeInput.value = row?.volume ?? '';
-        unitControl.setValue(row?.satuan || '');
-        selection.topics = new Set(Array.isArray(row?.topik_kegiatan) ? row.topik_kegiatan : []);
-        selection.variants = {};
-        selection.generated = row?.kalimat_volume || '';
+        scopeRadios.forEach(radio => { radio.checked = radio.value === editRow?.cakupan; });
+        volumeInput.value = editRow?.volume ?? '';
+        unitControl.setValue(editRow?.satuan || units[0]);
+        selectedTopics.clear();
+        if (Array.isArray(editRow?.topik_kegiatan)) {
+          editRow.topik_kegiatan.forEach(key => { if (topicsByKey.has(key)) selectedTopics.add(key); });
+        }
+        const description = _kegItems(editRow?.mas);
+        const volumeIndex = uniqueIndex(description, editRow?.kalimat_volume);
+        detachedVolume = volumeIndex >= 0;
+        if (detachedVolume) description.splice(volumeIndex, 1);
+        restorePoints(editors.mas, description, editRow?.variasi_kegiatan?.mas);
+        restorePoints(editors.sol, _kegItems(editRow?.sol), editRow?.variasi_kegiatan?.sol);
+        editors.mas.points.forEach((_, key) => selectedTopics.add(key));
         field('local-keg-activities').open = true;
         field('local-keg-obstacles').open = false;
-        showVariants('mas', true);
-        showVariants('sol', true);
-        renderTopics();
+        error.textContent = '';
+        renderChips();
+        updateVolumePreview();
         panel.querySelector('.keg-modal-body').scrollTop = 0;
       }, 'keg-modal-bg');
 
       saveKegModal = function () {
-        const report = currentReport();
-        if (!report) return;
+        if (!currentReport()) return;
         const scope = chosenScope();
         if (!scope) {
           error.textContent = 'Pilih satu cakupan kegiatan.';
           scopeRadios[0].focus();
           return;
         }
-        const hasVolume = volumeInput.value !== '' || Boolean(unitInput.value) || volumeInput.validity.badInput;
+        const hasVolume = volumeInput.value !== '';
         const count = volumeInput.valueAsNumber;
-        const unit = unitInput.value;
-        if (hasVolume && (!Number.isSafeInteger(count) || count < 0 || !unit)) {
-          error.textContent = 'Isi volume dengan bilangan bulat 0 atau lebih dan pilih satuannya.';
-          (!Number.isSafeInteger(count) || count < 0 ? volumeInput : unitControl.trigger).focus();
+        const validCount = Number.isSafeInteger(count) && count >= 0;
+        const unit = unitInput.value.trim() || (count > 0 ? units[0] : '');
+        if (volumeInput.validity.badInput || (hasVolume && !validCount)) {
+          error.textContent = 'Isi volume dengan bilangan bulat 0 atau lebih.';
+          volumeInput.focus();
           return;
         }
         error.textContent = '';
-        const previous = report.kegiatan[_kegEditIdx];
-        const index = previous ? _kegEditIdx : report.kegiatan.length;
-        const before = mas.value;
-        const lines = _kegItems(before);
-        const sentence = hasVolume ? volumeSentence(scope, count, unit) : '';
-        const priorLine = lines.indexOf(selection.generated);
-        let autoLine = '';
-        if (priorLine >= 0) {
-          if (sentence) {
-            lines[priorLine] = sentence;
-            autoLine = sentence;
-          } else lines.splice(priorLine, 1);
-        } else if (sentence && !lines.includes(sentence) &&
-          (previous?.cakupan !== scope || previous?.volume !== count || previous?.satuan !== unit)) {
-          lines.push(sentence);
-          autoLine = sentence;
-        }
-        mas.value = _kegRenderItems(lines);
-        originalSaveKegModal();
-        if (panel.classList.contains('on')) {
-          mas.value = before;
-          return;
-        }
-        Object.assign(report.kegiatan[index], {
-          cakupan: scope, volume: hasVolume ? count : null, satuan: hasVolume ? unit : '',
-          topik_kegiatan: visibleTopics().filter(key => selection.topics.has(key)),
-          kalimat_volume: autoLine
+        const previous = editors.mas.input.value;
+        const sentence = getVolumeSentence();
+        const addVolume = Boolean(sentence && !_kegItems(previous).includes(sentence));
+        if (addVolume) editors.mas.input.value = [previous.trimEnd(), bullet + sentence].filter(Boolean).join('\n');
+        const savedVariants = Object.fromEntries(Object.entries(editors).map(([key, editor]) => [
+          key, { index: editor.variant, keys: [...editor.points.keys()] }
+        ]));
+        originalSaveKegModal({
+          cakupan: scope, volume: hasVolume ? count : null, satuan: unit,
+          topik_kegiatan: [...selectedTopics], variasi_kegiatan: savedVariants,
+          kalimat_volume: addVolume ? sentence : (editRow?.kalimat_volume && !detachedVolume && count > 0 ? editRow.kalimat_volume : '')
         });
-        const card = field('keg-list').querySelectorAll('.keg-card')[index];
-        showRowScope(card?.querySelector('.keg-card-time'), scopeDefinitions[scope]);
-        if (previous) card?.querySelector('.keg-card-act')?.focus({ preventScroll: true });
+        if (panel.classList.contains('on')) editors.mas.input.value = previous;
       };
     }
+
 
     function installLocalForm() {
       const bar = field('bottom-action-bar');
@@ -1075,6 +1284,7 @@ const perjadinEditor = (() => {
         state.currentId = active?.id || null;
         employeeCombobox.close();
         closeCalendar();
+        setSaveStatus('saved');
       }
       originalSetView(view);
       perjadinDashboard.show(view);
@@ -1177,7 +1387,13 @@ const perjadinEditor = (() => {
     openReport = openReportEditable = open;
     confirmEdit = id => {
       if (!editablePerjadin()) return;
-      openModal('Edit laporan?', 'Buka laporan ini untuk diperbarui?', () => open(id), 'Edit laporan');
+      openModal('Edit laporan?', 'Buka laporan ini untuk diperbarui?', async () => {
+        const owner = currentUser;
+        try {
+          await ensurePerjadinDetails();
+          if (owner === currentUser) open(id);
+        } catch (error) { if (owner === currentUser) toast(error.message,'error'); }
+      }, 'Edit laporan');
     };
     function syncSignature() {
       if (!working) return;
@@ -1227,7 +1443,8 @@ const perjadinEditor = (() => {
 })();
 
 function updatePerjadinAfterMutation() {
-  renderDash();
+  perjadinDashboard.dataChanged();
+  updateTrashBadge();
   if (document.getElementById('v-trash').classList.contains('on')) renderTrash();
 }
 
@@ -1242,8 +1459,12 @@ function changePerjadinTrash(id, deleted) {
   openModal(deleted ? 'Hapus laporan' : 'Pulihkan laporan',
     deleted ? 'Apakah Anda yakin akan menghapus laporan ini?' : 'Laporan akan dikembalikan ke daftar.',
     async () => {
+      const owner = currentUser;
+      const finish = deleted ? startToastProgress('Menghapus laporan…') : toast;
+      setSaveStatus('saving');
       try {
         await apiPostNet({action:deleted ? 'softDeleteReport' : 'restoreReport',id},0,true);
+        if (owner !== currentUser) return;
         report.deleted = deleted;
         report.deletedAt = deleted ? Date.now() : null;
         report.updated = Date.now();
@@ -1253,9 +1474,17 @@ function changePerjadinTrash(id, deleted) {
           if (document.getElementById('v-editor').classList.contains('on')) setView('dash');
         }
         updatePerjadinAfterMutation();
-        toast(deleted ? 'Laporan dipindahkan ke Sampah.' : 'Laporan dipulihkan.');
-      } catch (error) { toast(error.message,'error'); }
-    }, deleted ? 'Hapus' : 'Pulihkan');
+        setSaveStatus('saved');
+        finish(deleted ? 'Laporan dipindahkan ke Sampah.' : 'Laporan dipulihkan.', 'success');
+      } catch (error) {
+        if (owner === currentUser) {
+          setSaveStatus('error');
+          finish(deleted ? 'Gagal menghapus laporan. ' + error.message : error.message, 'error');
+        }
+      } finally {
+        if (deleted && owner !== currentUser) finish();
+      }
+    }, deleted ? 'Hapus' : 'Pulihkan', {destructive:deleted});
 }
 deleteReport = id => changePerjadinTrash(id,true);
 restoreReport = id => changePerjadinTrash(id,false);
@@ -1280,8 +1509,8 @@ renderDash = function () {
 };
 const originalPerjadinStatus = setSaveStatus;
 setSaveStatus = function (status) {
-  originalPerjadinStatus(status);
-  perjadinDashboard.status(status === 'saving');
+  originalPerjadinStatus(status === 'draft' ? 'saving' : status);
+  perjadinDashboard.status(status);
 };
 const originalPerjadinLogout = doLogout;
 doLogout = function () {
@@ -1289,7 +1518,21 @@ doLogout = function () {
   perjadinEditor.clear();
   perjadinDashboard.clear();
   signatureAvailability.clear();
+  detailOwner = detailRequest = undefined;
   setView('dash');
   originalPerjadinLogout();
 };
+portal?.onChange?.(session => {
+  if (!currentUser?.portal || (session?.profile?.username === currentUser.username &&
+      session.profile.role === currentUser.portalRole && !session.mustChangePassword)) return;
+  perjadinEditor.clear();
+  perjadinDashboard.clear();
+  signatureAvailability.clear();
+  detailOwner = detailRequest = undefined;
+  state.reports = [];
+  state.pegawai = [];
+  state.currentId = null;
+  currentUser = null;
+  showLoginOverlay();
+});
 initLogin();
