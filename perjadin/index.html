@@ -2433,8 +2433,11 @@ body.modal-open {overflow:hidden}
   .menu-wrap { position: relative; }
   .menu-wrap > summary { list-style: none; cursor: pointer; }
   .menu-wrap > summary::-webkit-details-marker { display: none; }
-  .account[open] > summary::after { display: none; }
-  .account > summary::after, .save-status::after { inset-inline: auto 0; translate: none; }
+  .account > summary.tip-anchor[data-tip]::after, .save-status.tip-anchor[data-tip]::after {
+    inset-inline: auto 0; translate: none; inline-size: max-content;
+    max-inline-size: min(230px, calc(100vw - 30px)); white-space: normal; overflow-wrap: anywhere;
+  }
+  .account[open] > summary.tip-anchor[data-tip]::after { display: none; }
   .account-label { display: grid; gap: 2px; padding: 6px 10px; color: var(--ink); }
   .account-label small { color: var(--muted); }
   .popup {
@@ -2466,7 +2469,6 @@ body.modal-open {overflow:hidden}
     background: transparent; outline: none; animation: dashboard-sync-spin .8s linear infinite;
   }
   @keyframes dashboard-sync-spin { to { transform: rotate(360deg); } }
-  .save-status[data-tip]::after { width: max-content; max-width: min(230px, calc(100vw - 28px)); white-space: normal; }
   .nav { display: flex; align-self: stretch; min-width: 0; }
   .tabs { display: flex; align-items: stretch; gap: 3px; width: max-content; max-width: 100%; overflow-x: auto; }
   .tab {
@@ -2567,14 +2569,20 @@ body.modal-open {overflow:hidden}
   .rank-controls .page-buttons .tip-anchor:last-child::after { inset-inline: 50% auto; translate: -50% 0; }
   .rank-name { overflow: hidden; padding-inline-end: 8px; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
   .rank-cell { display: flex; align-items: center; gap: 8px; }
-  .rank-track { flex: 1; min-width: 0; height: 22px; border-radius: 2px; background: #edf2f7; }
+  .rank-track { flex: 1; min-width: 0; height: 22px; }
   .rank-fill {
-    display: grid; height: 100%; grid-template-columns: repeat(24,minmax(0,1fr)); gap: clamp(1px,.26vw,4px);
-    --rank-color: var(--primary);
-    --rank-color: color-mix(in oklab, var(--primary), #f59f00 var(--rank-warmth, 0%));
+    display: grid; height: 100%; grid-template-columns: repeat(24,minmax(0,1fr)); gap: clamp(1px,1.5%,4px);
   }
-  .rank-segment { min-width: 0; border-radius: 2px; overflow: hidden; }
-  .rank-segment::before { content: ""; display: block; width: var(--filled); height: 100%; border-radius: 2px; background: var(--rank-color); }
+  @supports (width: round(down, 2px, 1px)) {
+    .rank-fill {
+      --rank-gap: round(down, clamp(1px,1.5%,4px), var(--rank-pixel,1px));
+      gap: var(--rank-gap);
+      grid-template-columns: repeat(24,round(down, calc((100% - 23 * var(--rank-gap)) / 24), var(--rank-pixel,1px)));
+      justify-content: end;
+    }
+  }
+  .rank-segment { min-width: 0; border-radius: 2px; background: #edf2f7; }
+  .rank-segment.is-filled { background: var(--rank-color, #22c55e); }
   .rank-cell strong { flex: 0 0 var(--rank-number-width,3ch); text-align: end; font-variant-numeric: tabular-nums; }
   .dashboard-detail {
     display: grid; grid-template-columns: minmax(0,2.72fr) minmax(0,1fr); align-items: stretch;
@@ -2610,20 +2618,20 @@ body.modal-open {overflow:hidden}
   .calendar-panel .calendar-day { min-height: 24px; padding: 1px 0 6px; font-size: 11px; line-height: 1.25; }
   .calendar-panel .calendar-day.has-trips { background: #f0f6fd; font-weight: 650; }
   .calendar-panel .calendar-day:is(:hover,:focus-visible) { background: var(--primary-lt); }
-  .calendar-toggle {
-    display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px; border: 1px solid var(--line);
-    border-radius: 7px; color: var(--muted); background: var(--page); font-size: 11px;
+  .dashboard-scope-toggle {
+    display: inline-flex; align-items: center; flex: none; gap: 6px; min-height: 35px; padding: 0 8px;
+    border: 1px solid #c7d4e3; border-radius: var(--radius-sm); color: var(--ink); background: #eaf0f7; font-size: 12px;
   }
-  .calendar-toggle > span {
+  .dashboard-scope-toggle > span {
     position: relative; width: 22px; height: 12px; border-radius: 7px; background: #bcc9d9;
   }
-  .calendar-toggle > span::before {
+  .dashboard-scope-toggle > span::before {
     content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 8px; height: 8px;
     border-radius: 50%; background: #fff; transition: translate var(--motion);
   }
-  .calendar-toggle[aria-checked="true"] { color: var(--primary-dk); border-color: #b5d1ec; }
-  .calendar-toggle[aria-checked="true"] > span { background: var(--primary); }
-  .calendar-toggle[aria-checked="true"] > span::before { translate: 10px 0; }
+  .dashboard-scope-toggle[aria-checked="true"] { color: var(--primary-dk); border-color: var(--primary); }
+  .dashboard-scope-toggle[aria-checked="true"] > span { background: var(--primary); }
+  .dashboard-scope-toggle[aria-checked="true"] > span::before { translate: 10px 0; }
   .skeleton { background: #e8edf4; animation: skeleton-pulse 1.35s ease-in-out infinite alternate; }
   @keyframes skeleton-pulse { to { opacity: .52; } }
   .table-placeholder { display: block; width: 64%; max-width: 9rem; height: 9px; border-radius: 4px; }
@@ -3056,6 +3064,8 @@ body.modal-open {overflow:hidden}
           <select id="type" aria-label="Jenis laporan" data-wide><option value="">Jenis</option></select>
         </div>
       </div>
+      <button type="button" class="dashboard-scope-toggle tip-anchor" id="dashboard-all" role="switch" aria-checked="false"
+        aria-label="Tampilkan laporan semua pegawai" data-tip="Tampilkan laporan semua pegawai" hidden>All <span aria-hidden="true"></span></button>
       <button type="button" class="button filter-reset" id="reset-filters">reset</button>
     </div>
     <button type="button" class="button" data-panel="create"><span data-icon="plus"></span>Buat Laporan</button>
@@ -3152,8 +3162,6 @@ body.modal-open {overflow:hidden}
       <section class="panel calendar-panel" aria-labelledby="dashboard-calendar-title">
         <div class="panel-heading">
           <h2 id="dashboard-calendar-title">Kalender Perjadin</h2>
-          <button type="button" class="calendar-toggle" id="calendar-all" role="switch" aria-checked="false"
-            aria-label="Tampilkan jadwal semua pegawai" title="Tampilkan jadwal semua pegawai">All <span aria-hidden="true"></span></button>
         </div>
         <div class="trip-calendar" id="dashboard-calendar">
           <div class="trip-head">
@@ -7573,7 +7581,7 @@ window.addEventListener('online', function() {
 
 // ====== INIT ======
 </script>
-<script src="./dashboard.js?v=perjadin-loading-dasbor"></script>
+<script src="./dashboard.js?v=perjadin-cakupan-laporan"></script>
 <script src="./editor.js?v=perjadin-sesi-tahun"></script>
 </body>
 </html>
