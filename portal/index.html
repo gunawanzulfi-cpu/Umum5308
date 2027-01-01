@@ -6,13 +6,13 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Portal Terpadu</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="portal.css">
+  <link rel="icon" href="bps.png">
+  <link rel="stylesheet" href="portal.css?v=gedung-logo-ikon">
 </head>
 <body>
   <main id="login" class="login" hidden>
     <form id="login-form" class="card login-card" novalidate>
-      <div class="brand"><span class="mark" aria-hidden="true"></span><div><h1>Portal Terpadu</h1>
+      <div class="brand"><span class="mark"><img src="bps.png" alt="Logo BPS"></span><div><h1>Portal Terpadu</h1>
         <p class="muted">SIPERBA · PERJADIN · SILEMBUR</p></div></div>
       <label for="identifier">Username atau email</label>
       <input id="identifier" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" required>
@@ -27,7 +27,7 @@
 
   <div id="app" class="shell" hidden>
     <header class="topbar">
-      <div class="brand small"><span class="mark" aria-hidden="true"></span><strong id="portal-name">Portal Terpadu</strong></div>
+      <div class="brand small"><span class="mark"><img src="bps.png" alt="Logo BPS"></span><strong id="portal-name">Portal Terpadu</strong></div>
       <nav class="tabs" aria-label="Menu portal">
         <button type="button" class="tab" data-view="apps" aria-current="page">Aplikasi</button>
         <button type="button" class="tab" data-view="users" data-requires="kelola_user" hidden>Pengaturan · User</button>
@@ -110,6 +110,6 @@
   <script src="config.js"></script>
   <script src="../shared/portal-session.js?v=sesi-lintas-tab"></script>
   <script src="../shared/profile-media.js"></script>
-  <script src="portal.js?v=sesi-lintas-tab"></script>
+  <script src="portal.js?v=gedung-logo-ikon"></script>
 </body>
 </html>
