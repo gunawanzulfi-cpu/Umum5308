@@ -103,6 +103,7 @@ const perjadinDashboard = (() => {
   let rankingType = 'a';
   let rankingPage = 1;
   let renderedRanking;
+  let renderedMonthChart;
   let monthPickedOnChart = false;
   let resizeSession = null;
   let feedbackTimer;
@@ -470,10 +471,14 @@ const perjadinDashboard = (() => {
     filtered.forEach(report => {
       if (hasReportDate(report.date)) monthly[Number(report.date.slice(5, 7)) - 1]++;
     });
+    const chartVersion = JSON.stringify([controls.map(control => control.value), showingAllReports(), monthly]);
+    if (chartVersion === renderedMonthChart) return;
+    renderedMonthChart = chartVersion;
+
     const max = Math.max(1, ...monthly);
     const month = get('month').value;
     const chart = get('month-chart');
-    const firstRender = !chart.firstElementChild;
+    const focusedMonth = chart.contains(root.activeElement) ? root.activeElement.dataset.month : null;
     get('chart-caption').textContent = 'Laporan per bulan · ' + (get('year').value || 'Semua tahun');
     chart.innerHTML = monthly.map((count, i) => {
       const key = pad(i + 1);
@@ -485,7 +490,8 @@ const perjadinDashboard = (() => {
     get('month-labels').innerHTML = months.map((label, i) => (
       '<span' + (month === pad(i + 1) ? ' class="is-selected"' : '') + '>' + label.slice(0, 3) + '</span>'
     )).join('');
-    if (firstRender && !reducedMotion.matches) {
+    if (focusedMonth) chart.querySelector('[data-month="' + focusedMonth + '"]')?.focus({preventScroll:true});
+    if (!reducedMotion.matches) {
       chart.querySelectorAll('.month-bar').forEach((bar, i) => {
         if (!monthly[i]) return;
         bar.animate([{ scale:'1 0' }, { scale:'1 1' }], {
@@ -1326,6 +1332,7 @@ const perjadinDashboard = (() => {
     if (dialog.open) dialog.close();
     cache = {main:null,activity:null,months:{}};
     dashboardVersion = staffVersion = cacheKey = mainRequest = undefined;
+    renderedMonthChart = undefined;
     if (sidebarFrame !== null) cancelAnimationFrame(sidebarFrame);
     sidebarFrame = null;
     sidebarGeneration++;
