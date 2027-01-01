@@ -193,7 +193,7 @@
       silembur: '<rect x="4" y="5" width="16" height="13" rx="2" fill="#1766a6"/><path d="M4 8.5h16M8 3.7v3m8-3v3" fill="none" stroke="#ed8b25" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="13" r="4" fill="#fff"/><path d="M12 10.8v2.4l1.8 1.1" fill="none" stroke="#173b5e" stroke-width="1.25" stroke-linecap="round"/>'
     };
     const icon = h('span', { class: 'app-icon icon-' + kind, 'aria-hidden': 'true' });
-    if (shapes[kind]) icon.innerHTML = '<svg width="36" height="36" viewBox="0 0 24 24" focusable="false" aria-hidden="true">' + shapes[kind] + '</svg>';
+    if (shapes[kind]) icon.innerHTML = '<svg width="52" height="52" viewBox="0 0 24 24" focusable="false" aria-hidden="true">' + shapes[kind] + '</svg>';
     return {kind, icon};
   }
 
@@ -205,12 +205,14 @@
         const appIcon = portalAppIcon(module);
         return h('div', { class: 'app-card soon', 'aria-disabled': 'true' },
           appIcon.icon,
-          h('strong', { text: module.nama }));
+          h('strong', { text: module.nama }), h('span', { class: 'muted', text: 'Segera hadir' }));
       }
       const appIcon = portalAppIcon(module);
       return h('a', { class: 'app-card', href },
         appIcon.icon,
-        h('strong', { text: module.nama }));
+        h('strong', { text: module.nama }),
+        h('span', { class: 'muted', text: module.actions.length ? 'Akses: ' + module.actions.join(', ').replace(/_/g, ' ')
+          : 'Hanya lihat' }));
     }));
   }
 
@@ -241,8 +243,7 @@
   }
 
   function handleAuthError(error) {
-    if (['AUTH_REQUIRED', 'SESSION_EXPIRED'].indexOf(error.code) >= 0) {
-      Session.clear();
+    if (['AUTH_REQUIRED', 'SESSION_EXPIRED'].includes(error.code) && !Session.current()) {
       showLogin(error.message);
       return true;
     }

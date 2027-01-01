@@ -79,27 +79,12 @@ dialog::backdrop { background: rgba(15, 30, 45, .45); }
 .dialog-form .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 .toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1rem; border-radius: 8px; max-width: calc(100% - 2rem); }
 
+.app-icon { display: grid; place-items: center; flex: none; overflow: hidden; }
+.app-icon svg { width: 34px; height: 34px; }
+@media (max-width: 560px) { .app-card .app-icon { width: 44px; height: 44px; } .app-card .app-icon svg { width: 36px; height: 36px; } }
+
 @media (max-width: 600px) {
   .topbar { padding: .6rem .8rem; }
   .account { margin-left: auto; }
   .view { padding: .9rem; }
 }
-
-body {background:#18354e;isolation:isolate}
-body::before {content:'';position:fixed;inset:0;z-index:-1;background:url('gedung.png') center 55% / cover no-repeat;opacity:.42;pointer-events:none}
-.shell {display:flex;flex-direction:column;min-height:100svh}
-.mark,.brand.small .mark {display:grid;place-items:center;width:40px;height:35px;background:white;border:1px solid var(--line);border-radius:7px}
-.mark img {width:34px;height:28px;object-fit:contain}
-.view#view-apps {display:flex;flex:1;flex-direction:column;justify-content:center;width:min(100%,1200px);max-width:none;padding:clamp(28px,5vw,64px) clamp(16px,4vw,38px);gap:clamp(14px,2.5vw,26px)}
-#view-apps h2 {color:white;text-align:center;text-shadow:0 1px 4px #081e38;font-size:clamp(1.35rem,2.5vw,2rem);letter-spacing:-.01em}
-.apps {grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,2vw,26px);margin-top:0}
-.app-card {background:#fff;min-height:clamp(160px,21vw,220px);align-content:center;justify-items:center;gap:14px;text-align:center;font-size:clamp(1rem,1.55vw,1.35rem);transition:transform .18s ease,box-shadow .18s ease}
-.app-card .app-icon {width:56px;height:56px}
-.app-card[href]:hover {transform:translateY(-2px)}
-.app-card.soon {opacity:.93}
-@media(max-width:560px) {
-  .apps {grid-template-columns:1fr;width:min(100%,380px);margin-inline:auto}
-  .app-card {min-height:108px;padding:.85rem;gap:8px}
-  .app-card .app-icon {width:36px;height:36px}
-}
-@media(prefers-reduced-motion:reduce){.app-card {transition:none}.app-card[href]:hover{transform:none}}
