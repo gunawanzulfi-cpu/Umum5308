@@ -1357,18 +1357,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   .local-selection-indicator,.navbar-account-menu,.local-refresh-spin,.success-card {animation:none!important;transition:none!important}
 }
 </style>
-<style>
-#create .item {background:#eaf2fb;border:1px solid #cbdced;border-radius:8px;margin-bottom:5px}
-[data-theme=dark] #create .item {background:#213a50;border-color:#3d5471}
-.item-name-field {position:relative;min-width:0}
-.item-name-field>label {margin:0}
-.item-options {position:absolute;z-index:4;top:calc(100% + 3px);left:0;min-width:100%;max-width:min(340px,calc(100vw - 36px));max-height:12rem;overflow:auto;background:var(--surface,#fff);border:1px solid var(--line,#bccde1);border-radius:7px;box-shadow:0 5px 15px #15365535}
-.item-options [role=option] {padding:.48rem .55rem;cursor:pointer;overflow-wrap:anywhere}
-.item-options [role=option]:is(:hover,[aria-selected=true]) {background:#d8e9fb;color:#144b79}
-.item-name-field [data-new-item] {display:block;font-size:.75rem;margin-top:.25rem;color:var(--muted)}
-.item-name-field [hidden] {display:none!important}
-@media(max-width:600px){#create .item-name-field{grid-column:1/-1}}
-</style>
 </head>
 <body>
   <main id="sip-login" hidden aria-labelledby="sip-login-title">
@@ -1529,7 +1517,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <p id="form-profile" class="sub profile-chip"></p>
             <label id="form-team-field" hidden>Tim pengajuan<select id="form-team"></select></label>
             <div class="fields-header item-grid" aria-hidden="true"><span>No.</span><span>Nama barang <span class="required-star">*</span></span><span>Jumlah <span class="required-star">*</span></span><span>Satuan <span class="required-star">*</span></span><span>Catatan (opsional)</span><span></span></div>
-            <div id="items" class="items"></div>
+            <div id="items" class="items"></div><datalist id="catalog"></datalist>
             <div class="row item-actions"><button class="button" id="add" type="button">+ Tambah barang</button><span class="count item-count">1 dari 30 barang</span></div>
             <div class="actions wizard-actions"><button class="button" type="button" data-close="create">Batal</button><div class="advance"><button class="button primary" type="button" data-step-next>Tinjau pengajuan</button></div></div>
           </div>
@@ -1548,7 +1536,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     </div>
   </dialog>
   <script src="../portal/config.js"></script>
-  <script src="/Umum5308/shared/portal-session.js"></script>
+  <script src="/Umum5308/shared/portal-session.js?v=sesi-lintas-tab"></script>
   <script src="../shared/profile-media.js"></script>
   <script>
     'use strict';
@@ -1706,7 +1694,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         data = live ? await call('ambilData') : demo();
         renderProfile();
         document.querySelector('.request-nav-label').textContent = 'Pengajuan Belanja';
-        $('new').hidden = !['Admin','User'].includes(data.pengguna.peran);
+        $('new').hidden = data.pengelola;
         const tabs = $('nav');
         tabs.querySelector('[data-page=archive]').hidden = !data.pengelola;
         tabs.hidden = false;
@@ -1718,7 +1706,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           select.innerHTML = '<option value="">Semua Tim</option>' + data.tim.map(t => '<option>' + escape(t) + '</option>').join('');
           select.value = before;
         }
-
+        $('catalog').innerHTML = data.katalog.map(item => '<option value="' + escape(item.nama) + '"></option>').join('');
         populatePeriods();
         if (statusFilter && !data.status.includes(statusFilter)) statusFilter = '';
         renderDashboard(); renderStock(); renderArchive(); renderHome(); renderNotifications();
@@ -1940,7 +1928,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         (legacy ? '<th>Status Asli</th><th>Waktu Approval</th>' : '') + (showApproval ? '<th>Disetujui</th>' : '') +
         (showCategory ? '<th>Klasifikasi</th>' : '') + '<th>Catatan</th></tr></thead><tbody>' +
         lines.map(line => '<tr><td>' + escape(line.nama) +
-          (line.barangBaru ? '<div class="sub">Barang baru</div>' : '') +
           (line.namaDiajukan && line.namaDiajukan !== line.nama ? '<div class="sub">Diajukan sebagai ' + escape(line.namaDiajukan) + '</div>' : '') +
           '</td><td>' + escape(line.jumlah) + '</td><td>' + escape(line.satuan) + '</td>' +
           (legacy ? '<td>' + escape(line.status) + '</td><td>' + escape(legacyDate(line.waktu)) + '</td>' : '') +
@@ -1949,91 +1936,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           '<td class="item-note">' + escape(line.catatan || '—') + '</td></tr>').join('') + '</tbody></table></div>';
     }
 
-    let itemNameSequence=0;
-    function catalogKey(value) {return value.trim().toLocaleLowerCase('id-ID');}
-    function existingItem(value) {return data.katalog.find(entry=>catalogKey(entry.nama)===catalogKey(value));}
-
-    function closeItemMenu(input) {
-      input.setAttribute('aria-expanded','false');
-      input.removeAttribute('aria-activedescendant');
-      document.getElementById(input.getAttribute('aria-controls')).hidden=true;
-    }
-
-    function itemMenu(input) {
-      const menu=document.getElementById(input.getAttribute('aria-controls'));
-      const query=catalogKey(input.value);
-      const matches=data.katalog.filter(entry=>catalogKey(entry.nama).includes(query)).slice(0,8);
-      const names=matches.map(item=>({name:item.nama,unit:item.satuan}));
-      if(query && !existingItem(input.value)) names.push({name:input.value.trim(),fresh:true});
-      menu.replaceChildren(...names.map((entry,index)=>{
-        const option=document.createElement('div');
-        option.id=menu.id+'-'+index;
-        option.setAttribute('role','option');
-        option.setAttribute('aria-selected','false');
-        option.dataset.name=entry.name;
-        option.textContent=entry.fresh ? 'Tambah sebagai barang baru: '+entry.name : entry.name+' · '+entry.unit;
-        return option;
-      }));
-      input.removeAttribute('aria-activedescendant');
-      menu.hidden=!names.length;
-      input.setAttribute('aria-expanded',String(!menu.hidden));
-      return menu;
-    }
-
-    function syncCatalogUnit(input) {
-      const row=input.closest('.item'),unit=row.querySelector('[name=satuan]'),item=existingItem(input.value);
-      const badge=row.querySelector('[data-new-item]');
-      badge.hidden=!input.value.trim() || !!item;
-      if(!unit.value || unit.value===unit.dataset.catalogUnit)unit.value=unit.dataset.catalogUnit=item?.satuan || '';
-    }
-
-    function selectCatalogName(input,option) {
-      input.value=option.dataset.name;
-      syncCatalogUnit(input);
-      closeItemMenu(input);
-      input.focus();
-    }
-
-    function bindItemCombobox() {
-      const items=$('items');
-      items.addEventListener('focusin',event=>{if(event.target.matches('[role=combobox]'))itemMenu(event.target);});
-      items.addEventListener('focusout',event=>{if(event.target.matches('[role=combobox]'))closeItemMenu(event.target);});
-      items.addEventListener('input',event=>{
-        if(!event.target.matches('[role=combobox]'))return;
-        syncCatalogUnit(event.target);
-        itemMenu(event.target);
-      });
-      items.addEventListener('pointerdown',event=>{if(event.target.closest('[role=option]'))event.preventDefault();});
-      items.addEventListener('click',event=>{
-        const option=event.target.closest('[role=option]');
-        if(option)selectCatalogName(option.closest('.item-name-field').querySelector('input'),option);
-      });
-      items.addEventListener('keydown',event=>{
-        const input=event.target;
-        if(!input.matches('[role=combobox]'))return;
-        const menu=document.getElementById(input.getAttribute('aria-controls'));
-        if(event.key==='Escape'&&!menu.hidden){event.preventDefault();event.stopPropagation();closeItemMenu(input);return;}
-        if(event.key==='Enter'&&!menu.hidden&&input.hasAttribute('aria-activedescendant')) {
-          event.preventDefault();selectCatalogName(input,document.getElementById(input.getAttribute('aria-activedescendant')));return;
-        }
-        if(!['ArrowDown','ArrowUp'].includes(event.key))return;
-        event.preventDefault();
-        if(menu.hidden)itemMenu(input);
-        const options=[...menu.children];
-        if(!options.length)return;
-        const active=options.findIndex(option=>option.id===input.getAttribute('aria-activedescendant'));
-        const next=active<0?(event.key==='ArrowDown'?0:options.length-1):
-          Math.max(0,Math.min(options.length-1,active+(event.key==='ArrowDown'?1:-1)));
-        options.forEach((option,index)=>option.setAttribute('aria-selected',String(index===next)));
-        input.setAttribute('aria-activedescendant',options[next].id);
-        options[next].scrollIntoView({block:'nearest'});
-      });
-    }
-
     function addItem() {
       if ($('items').children.length >= 30) return;
-      const id='item-name-'+(++itemNameSequence);
-      $('items').insertAdjacentHTML('beforeend','<div class="item"><div class="item-name-field"><label for="'+id+'"><span class="label-text">Nama barang<span class="required-star" aria-hidden="true">*</span></span></label><input id="'+id+'" name="nama" placeholder="Cari atau ketik barang" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="'+id+'-options" autocomplete="off" maxlength="180" required><span class="field-error" hidden></span><div id="'+id+'-options" class="item-options" role="listbox" aria-label="Nama barang" hidden></div><small data-new-item hidden>Barang baru</small></div><label><span class="label-text">Jumlah<span class="required-star" aria-hidden="true">*</span></span><input name="jumlah" placeholder="1" type="number" inputmode="numeric" min="1" step="1" required><span class="field-error" hidden></span></label><label><span class="label-text">Satuan<span class="required-star" aria-hidden="true">*</span></span><input name="satuan" placeholder="Contoh: rim" maxlength="40" required><span class="field-error" hidden></span></label><label class="note-field"><span class="label-text">Catatan (opsional)</span><textarea name="catatan" rows="1" maxlength="500" placeholder="Contoh: 80 gsm, warna putih"></textarea><span class="field-error" hidden></span></label><button class="button" type="button" data-remove aria-label="Hapus barang">×</button></div>');
+      $('items').insertAdjacentHTML('beforeend','<div class="item"><label><span class="label-text">Nama barang<span class="required-star" aria-hidden="true">*</span></span><input name="nama" placeholder="Contoh: Kertas A4" list="catalog" maxlength="180" required><span class="field-error" hidden></span></label><label><span class="label-text">Jumlah<span class="required-star" aria-hidden="true">*</span></span><input name="jumlah" placeholder="1" type="number" inputmode="numeric" min="1" step="1" required><span class="field-error" hidden></span></label><label><span class="label-text">Satuan<span class="required-star" aria-hidden="true">*</span></span><input name="satuan" placeholder="Contoh: rim" maxlength="40" required><span class="field-error" hidden></span></label><label class="note-field"><span class="label-text">Catatan (opsional)</span><textarea name="catatan" rows="1" maxlength="500" placeholder="Contoh: 80 gsm, warna putih"></textarea><span class="field-error" hidden></span></label><button class="button" type="button" data-remove aria-label="Hapus barang">×</button></div>');
       updateFormCounters();
     }
 
@@ -2599,7 +2504,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     $('search').addEventListener('input',renderDashboard);
     $('stock-search').addEventListener('input',renderStock);
     $('archive-teams').addEventListener('change',renderArchive);
-    bindItemCombobox();
+    $('items').addEventListener('input',event => {
+      if (event.target.name !== 'nama') return;
+      const row = event.target.closest('.item');
+      const unit = row.querySelector('[name=satuan]');
+      const item = data.katalog.find(entry => entry.nama === event.target.value);
+      if (unit.value && unit.value !== unit.dataset.catalogUnit) return;
+      unit.value = unit.dataset.catalogUnit = item?.satuan || '';
+    });
     let requestPage = 1;
     let requestSort = {column:'date', direction:'descending'};
     const requestNames = new Intl.Collator('id-ID', {sensitivity:'base', numeric:true});
