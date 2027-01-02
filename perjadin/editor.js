@@ -75,6 +75,8 @@ async function savePerjadinReport(report) {
   if (!editablePerjadin()) throw Error('Akun Anda hanya dapat melihat laporan.');
   const missing = getMissingReportFields(report);
   if (missing.length) throw Error('Lengkapi laporan dahulu. ' + missing[0]);
+  const ordinaryIssue = perjadinOrdinary.issues(report)[0];
+  if (ordinaryIssue) throw Error(ordinaryIssue[1]);
   if (report.ttd_enabled && !canSignPerjadin(report.pegawai_idx)) throw Error('Tanda tangan elektronik belum tersedia.');
   const conflict = perjadinBookings(report).find(row => row.start <= report.tgl_kembali && row.end >= report.tgl_berangkat);
   if (conflict) throw Error('Tanggal bertabrakan dengan ' + conflict.title + '. Pilih rentang lain.');
@@ -103,13 +105,14 @@ async function savePerjadinReport(report) {
   return saved;
 }
 
-const originalPerjadinPrint = printPdfDoc;
+function savedPerjadinReport(id) {
+  return state.reports.find(item => item.id === id && !item.deleted);
+}
+
 function printPerjadinReport(id) {
-  const report = state.reports.find(item => item.id === id && !item.deleted);
+  const report = savedPerjadinReport(id);
   if (!report) return;
-  const previous = state.currentId;
-  state.currentId = id;
-  try { return originalPerjadinPrint(); } finally { state.currentId = previous; }
+  return perjadinOrdinary.print(report).catch(error => toast(error.message,'error'));
 }
 
 function leavePerjadinForPortal() {
@@ -121,7 +124,7 @@ function leavePerjadinForPortal() {
 }
 
 const perjadinEditor = (() => {
-  const {icon,tripCalendar,bindBackdropDismissal,nameWithoutTitle,createComboboxes} = perjadinDashboard;
+  const {icon,bindBackdropDismissal,nameWithoutTitle,createComboboxes} = perjadinDashboard;
   const employeeCombobox = createComboboxes(icon('down'),icon('check'));
   const supervisionLabel = 'Supervisi >8 jam';
   const originalCurrentReport = currentReport;
@@ -223,6 +226,8 @@ const perjadinEditor = (() => {
       field('local-save-label').textContent = saving ? 'Menyimpan…' : 'Simpan Laporan';
       field('local-print-report').hidden = !canPrint();
       field('local-word-report').hidden = !canPrint();
+      field('local-view-pdf').hidden = !canPrint();
+      field('local-download-pdf').hidden = !canPrint();
       field('local-remove-report').hidden = !officialSaved;
       field('local-more-actions').hidden = !officialSaved;
       const label = field('local-save-state');
@@ -299,6 +304,17 @@ const perjadinEditor = (() => {
           add(mark, focus, mark, note, mark === list);
         }
       }
+      for (const [id,message] of perjadinOrdinary.issues(report)) {
+        const target = field(id);
+        const schedule = id === 'local-524-days';
+        let invalidRow = null;
+        if (id === 'keg-list') {
+          const index = (report.kegiatan || []).findIndex(row => !row.tgl || row.tgl < report.tgl_berangkat || row.tgl > report.tgl_kembali);
+          invalidRow = rows[index] || rows[0];
+        }
+        const focus = schedule ? target?.querySelector('button:not(.is-complete)') : invalidRow?.querySelector('.keg-card-act') || target;
+        add(invalidRow || target, focus, invalidRow || (schedule ? target?.closest('.card-h') : target?.closest('.field')), message, schedule);
+      }
       const overlap = scheduleIssue(report);
       if (overlap) {
         const date = field('local-trip-trigger');
@@ -374,6 +390,7 @@ const perjadinEditor = (() => {
           working = structuredClone(saved);
           drafts.delete(saved.id);
           renderDokumentasi();
+          perjadinOrdinary.refresh(working);
         }
         savedSuccessfully = true;
         toast('Laporan tersimpan.');
@@ -395,6 +412,14 @@ const perjadinEditor = (() => {
       if (canPrint() && working) printPerjadinReport(working.id);
     }
 
+    function viewSavedPdf(download = false) {
+      if (!canPrint() || !working) return;
+      const report = savedPerjadinReport(working.id);
+      if (!report) return;
+      field('local-more-actions').open = false;
+      Promise.resolve(perjadinOrdinary.view(report,download)).catch(error => toast(error.message,'error'));
+    }
+
     function updateDateField() {
       const trigger = field('local-trip-trigger');
       const report = currentReport();
@@ -407,11 +432,11 @@ const perjadinEditor = (() => {
       const first = report.tgl_berangkat;
       const last = report.tgl_kembali;
       const dateLabel = first && last && last !== first ? fmtTglShort(first) + ' – ' + fmtTglShort(last)
-        : first ? fmtTgl(first) : 'Tanggal perjalanan';
+        : first ? fmtTgl(first) : (report.jenis === 'c' ? 'Pilih tanggal realisasi' : 'Tanggal perjalanan');
       field('local-trip-range').textContent = loading ? 'Memuat jadwal…' : employeeHint || dateLabel;
       field('local-trip-required').hidden = Boolean(editorDetailsState || (first && last) || employeeHint);
-      trigger.setAttribute('aria-label', loading ? 'Memuat jadwal perjalanan' : first && !employeeHint
-        ? 'Tanggal perjalanan, wajib diisi. ' + dateLabel : 'Tanggal perjalanan, wajib diisi');
+      const fieldLabel = report.jenis === 'c' ? 'Realisasi pelaksanaan' : 'Tanggal perjalanan';
+      trigger.setAttribute('aria-label', loading ? 'Memuat jadwal perjalanan' : fieldLabel + ', wajib diisi' + (first && !employeeHint ? '. ' + dateLabel : ''));
       const days = first && last ? Math.round((Date.parse(last) - Date.parse(first)) / 86400000) + 1 : 0;
       field('local-trip-duration').textContent = days > 0 && !employeeHint ? days + ' hari' : '';
       const issue = scheduleIssue(report);
@@ -423,8 +448,7 @@ const perjadinEditor = (() => {
     }
 
     function closeCalendar() {
-      field('local-trip-popup').hidden = true;
-      field('local-trip-trigger').setAttribute('aria-expanded', 'false');
+      perjadinOrdinary.closePicker();
     }
 
     function combineTravelFields(dates) {
@@ -441,7 +465,7 @@ const perjadinEditor = (() => {
       ['af-nip', 'af-jbt', 'af-gol'].forEach(id => identityFields.append(field(id).closest('.field')));
       const signature = field('sec-3').querySelector('.ttd-toggle-field');
       signature.removeAttribute('style');
-      signature.classList.add('local-trip-signature');
+      signature.classList.add('local-trip-signature','local-travel-third');
       signature.firstElementChild.remove();
       const signatureText = signature.querySelector('.ttd-toggle-txt');
       signatureText.textContent = 'TTD';
@@ -450,9 +474,7 @@ const perjadinEditor = (() => {
       signatureToggle.setAttribute('role', 'switch');
       signatureToggle.setAttribute('aria-label', 'TTD elektronik');
       signatureToggle.addEventListener('change', () => renderStepNav());
-      const tripAndSignature = document.createElement('div');
-      tripAndSignature.className = 'local-trip-and-signature local-travel-half';
-      tripAndSignature.append(dates, signature);
+      dates.classList.add('local-travel-third');
       const kind = field('jenis-grid');
       kind.setAttribute('role', 'group');
       kind.setAttribute('aria-label', 'Jenis perjalanan dinas');
@@ -463,7 +485,7 @@ const perjadinEditor = (() => {
       body.classList.add('local-travel-grid');
       title.style.marginTop = '';
       title.classList.add('local-travel-wide');
-      employee.classList.add('local-travel-half', 'local-employee');
+      employee.classList.add('local-travel-third', 'local-employee');
       employeeLabel.classList.add('sr-only');
       employeeLabel.textContent = 'Nama pegawai';
       employeeSelect.setAttribute('aria-label', 'Nama pegawai, wajib diisi');
@@ -482,10 +504,18 @@ const perjadinEditor = (() => {
       [title, employee, ...identityFields.children].forEach(wrapper => {
         wrapper.querySelector('label').htmlFor = wrapper.querySelector('input, select').id;
       });
-      body.append(title, kindField, employee, tripAndSignature, ...moved, identity);
+      body.append(title, kindField, employee, dates, signature, ...moved, identity);
       const employeeTrigger = employeeCombobox.mount(employeeSelect);
       employeeTrigger.id = 'local-employee-trigger';
       employeeLabel.htmlFor = employeeTrigger.id;
+      const transport = field('f-moda');
+      transport.setAttribute('aria-label','Moda transportasi');
+      const transportField = transport.closest('.field');
+      transportField.classList.add('local-transport');
+      const transportTrigger = employeeCombobox.mount(transport);
+      transportTrigger.id = 'local-transport-trigger';
+      transportField.querySelector('label').htmlFor = transportTrigger.id;
+      transport.addEventListener('change',() => transportField.toggleAttribute('data-empty',!transport.value));
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.id = 'local-employee-retry';
@@ -513,10 +543,66 @@ const perjadinEditor = (() => {
         grid.append(button);
       });
     };
-    pilihJenis = function (key) {
+
+    function updateTransport(report) {
+      if (!report) return;
+      const select = field('f-moda');
+      const ordinary = perjadinOrdinary.isC(report);
+      const values = ordinary ? ['Laut','Udara','Darat','Kombinasi'] : ['Darat','Laut','Udara','Kombinasi'];
+      if (select.dataset.ordinary !== String(ordinary)) {
+        select.dataset.ordinary = String(ordinary);
+        const placeholder = new Option('Pilih moda transportasi','');
+        placeholder.hidden = true;
+        select.replaceChildren(...(ordinary ? [placeholder] : []), ...values.map(value => new Option(value,value)));
+      }
+      report.moda = values.includes(report.moda) ? report.moda : ordinary ? '' : 'Darat';
+      select.value = report.moda;
+      select.closest('.local-transport').toggleAttribute('data-empty',!select.value);
+      employeeCombobox.sync(select);
+      field('local-transport-trigger').setAttribute('aria-required', String(ordinary));
+    }
+
+    function changeTripType(report, key, acrossCodes) {
+      if (acrossCodes) {
+        report.kegiatan = [];
+        delete report.surat_tugas;
+        delete report.kronologi;
+        delete report.tanpa_hotel;
+        delete report.realisasi_dari_surat;
+        delete report.perjalanan_dikecualikan;
+        report.moda = key === 'c' ? '' : report.moda || 'Darat';
+      }
       originalPilihJenis(key);
+      updateTransport(report);
+      if (perjadinOrdinary.syncTrips(report)) { renderKegBody(); buildPv(); }
+      perjadinOrdinary.refresh(report);
+      renderStepNav();
       closeCalendar();
       updateDateField();
+    }
+
+    pilihJenis = function (key) {
+      const report = currentReport();
+      if (!report || report.jenis === key || saving) return;
+      if (preparingPhotos) { toast('Tunggu hingga foto selesai diproses.', 'warn'); return; }
+      const ordinary = perjadinOrdinary.isC(report);
+      const acrossCodes = (key === 'c') !== ordinary;
+      const hasRange = ordinary && report.tgl_berangkat && report.tgl_kembali && report.tgl_berangkat !== report.tgl_kembali;
+      const hasAssignment = ordinary && (Object.values(report.surat_tugas || {}).some(Boolean) ||
+        report.kronologi?.alasan?.trim() || report.kronologi?.rute?.trim() || report.kronologi?.bukti?.length ||
+        report.tanpa_hotel?.aktif || hasRange);
+      if (acrossCodes && (report.kegiatan?.length || hasAssignment)) {
+        closeCalendar();
+        const message = ordinary
+          ? 'Rincian kegiatan dan isian khusus 524111 akan dihapus dari editor.' +
+            (hasRange ? ' Tanggal perjalanan akan menjadi satu hari mengikuti tanggal berangkat.' : '')
+          : 'Rincian kegiatan yang sudah diisi akan dihapus dari editor.';
+        openModal('Ganti jenis perjalanan?', message, () => {
+          if (currentReport() === report && !saving && !preparingPhotos) changeTripType(report,key,true);
+        }, 'Ganti jenis', {destructive:true});
+        return;
+      }
+      changeTripType(report,key,acrossCodes);
     };
 
     function installUnitCombobox(units) {
@@ -614,6 +700,7 @@ const perjadinEditor = (() => {
     }
 
     const activityScopes = {
+      ...perjadinOrdinary.scopes,
       pendataan: {
         label: 'Pendataan',
         volume: [
@@ -789,7 +876,8 @@ const perjadinEditor = (() => {
 
     function installLocalActivityEditor() {
       const panel = field('keg-modal-bg');
-      const units = ['Responden', 'Rumah tangga', 'Keluarga', 'SLS', 'BS'];
+      const surveyUnits = ['Responden', 'Rumah tangga', 'Keluarga', 'SLS', 'BS'];
+      const units = [...surveyUnits];
       const bullet = '• ';
       const variants = ['Ringkas', 'Standar', 'Lengkap'];
       const topicsByKey = new Map(Object.values(activityScopes).flatMap(scope => [...scope.activity, ...scope.obstacles])
@@ -815,6 +903,7 @@ const perjadinEditor = (() => {
         '<p id="local-keg-error" role="alert"></p>';
       time.before(controls);
       controls.prepend(time);
+      perjadinOrdinary.installActivityPicker();
       field('keg-w1').setAttribute('aria-label', 'Jam mulai');
       field('keg-w2').setAttribute('aria-label', 'Jam selesai');
       field('keg-tgl').setAttribute('aria-label', 'Tanggal kegiatan');
@@ -1027,13 +1116,14 @@ const perjadinEditor = (() => {
       const originalRenderRows = renderKegBody;
       renderKegBody = function () {
         originalRenderRows();
+        perjadinOrdinary.renderDays(currentReport());
         const rows = currentReport()?.kegiatan || [];
         field('keg-list').querySelectorAll('.keg-card-time').forEach((timeLabel, index) => {
           showRowScope(timeLabel, activityScopes[rows[index]?.cakupan]);
         });
       };
 
-      openKegModal = rememberModalValues(function (index) {
+      openKegModal = rememberModalValues(function (index, requestedDate) {
         originalOpenKegModal(index);
         if (!panel.classList.contains('on')) return;
         const rows = currentReport().kegiatan;
@@ -1042,7 +1132,25 @@ const perjadinEditor = (() => {
           field('keg-w1').value = '08:00';
           field('keg-w2').value = '12:00';
         }
-        scopeRadios.forEach(radio => { radio.checked = radio.value === editRow?.cakupan; });
+        const report = currentReport();
+        const ordinary = perjadinOrdinary.isC(report);
+        const travelLeg = editRow?.cakupan === 'perjalanan';
+        units.splice(0,units.length,...(ordinary ? ['Sesi','Materi','Topik','Dokumen'] : surveyUnits));
+        controls.querySelector('.local-keg-volume-grid').hidden = ordinary && travelLeg;
+        field('keg-tgl').min = ordinary ? report.tgl_berangkat || '' : '';
+        field('keg-tgl').max = ordinary ? report.tgl_kembali || '' : '';
+        if (ordinary && !editRow) {
+          const firstOpenDay = field('local-524-days').querySelector('button:not(.is-complete)')?.dataset.addDate;
+          field('keg-tgl').value = requestedDate || perjadinOrdinary.activeDay(report) || firstOpenDay || report.tgl_berangkat || '';
+        }
+        perjadinOrdinary.refreshActivityPicker(report);
+        if (ordinary && field('keg-tgl').value) perjadinOrdinary.selectDay(report,field('keg-tgl').value);
+        scopeRadios.forEach(radio => {
+          const ordinaryScope = Object.hasOwn(perjadinOrdinary.scopes,radio.value);
+          const visible = ordinary === ordinaryScope && (radio.value !== 'perjalanan' || travelLeg);
+          radio.closest('label').hidden = !visible;
+          radio.checked = visible && radio.value === editRow?.cakupan;
+        });
         volumeInput.value = editRow?.volume ?? '';
         unitControl.setValue(editRow?.satuan || units[0]);
         selectedTopics.clear();
@@ -1091,6 +1199,7 @@ const perjadinEditor = (() => {
         ]));
         originalSaveKegModal({
           cakupan: scope, volume: hasVolume ? count : null, satuan: unit,
+          perjalanan_diubah: editRow?.perjalanan_otomatis ? true : undefined,
           topik_kegiatan: [...selectedTopics], variasi_kegiatan: savedVariants,
           kalimat_volume: addVolume ? sentence : (editRow?.kalimat_volume && !detachedVolume && count > 0 ? editRow.kalimat_volume : '')
         });
@@ -1107,13 +1216,23 @@ const perjadinEditor = (() => {
         '</span><span class="local-spinner" aria-hidden="true" hidden></span><span id="local-save-label">Simpan Laporan</span></button>' +
         '<button id="local-print-report" type="button" class="btn local-primary" hidden>' + printIcon + 'Cetak PDF</button>' +
         '<details id="local-more-actions" hidden><summary aria-label="Aksi lain" title="Aksi lain" class="btn btn-secondary">⋯</summary>' +
-        '<div class="local-more-menu"><button id="local-word-report" type="button" class="btn btn-secondary">Ekspor Word</button>' +
-        '<button id="local-remove-report" type="button" class="btn btn-secondary">Pindahkan ke Sampah</button></div></details></div></div>';
+        '<div class="local-more-menu"><button id="local-word-report" type="button" class="btn preview-outline">' + icon('document') + ' Ekspor Word</button>' +
+        '<button id="local-view-pdf" type="button" class="btn preview-outline">' + icon('eye') + ' Lihat PDF</button>' +
+        '<button id="local-download-pdf" type="button" class="btn preview-outline">' + icon('download') + ' Download PDF</button>' +
+        '<button id="local-remove-report" type="button" class="btn preview-outline">' + icon('trash') + ' Hapus</button></div></details></div></div>';
       field('local-back').onclick = leaveEditorToDash;
       field('local-save-report').onclick = saveOfficially;
       field('local-print-report').onclick = printSaved;
       field('local-word-report').onclick = exportWord;
-      field('local-remove-report').onclick = confirmDelete;
+      field('local-view-pdf').onclick = () => viewSavedPdf();
+      field('local-download-pdf').onclick = () => viewSavedPdf(true);
+      field('local-remove-report').onclick = () => { field('local-more-actions').open = false; confirmDelete(); };
+      const editor = field('v-editor');
+      const syncBarHeight = () => {
+        if (bar.offsetHeight) editor.style.setProperty('--perjadin-action-height',bar.offsetHeight + 'px');
+      };
+      new ResizeObserver(syncBarHeight).observe(bar);
+      syncBarHeight();
       field('final-view-banner').hidden = true;
       sections.forEach(([id], index) => {
         const card = field('sec-' + id);
@@ -1143,6 +1262,7 @@ const perjadinEditor = (() => {
       startInput.closest('.field').hidden = true;
       endInput.closest('.field').hidden = true;
       combineTravelFields(dates);
+      perjadinOrdinary.install();
       installLocalActivityEditor();
       field('local-trip-trigger').onclick = () => {
         const report = currentReport();
@@ -1153,33 +1273,24 @@ const perjadinEditor = (() => {
           updateDateField();
           return;
         }
-        popup.hidden = false;
-        field('local-trip-trigger').setAttribute('aria-expanded', 'true');
-        tripCalendar(popup, {
+        perjadinOrdinary.openCalendar(field('local-trip-trigger'),popup,{
           start: report.tgl_berangkat, end: report.tgl_kembali || (report.jenis === 'c' ? '' : report.tgl_berangkat),
           anchor: activePerjadinYear() + '-' + new Date().toISOString().slice(5, 10), ranged: report.jenis === 'c',
           bookings: availableSchedule,
+          confirm: report.jenis === 'c',
           change(start, end) {
+            if (perjadinOrdinary.isC(report)) report.realisasi_dari_surat = false;
             startInput.value = start;
             endInput.value = end;
             hitungLama();
             onForm();
-            if (end) { closeCalendar(); field('local-trip-trigger').focus(); }
           }
         });
       };
       document.addEventListener('click', event => {
-        if (!field('local-trip-popup').hidden && !dates.contains(event.target)) closeCalendar();
         const more = field('local-more-actions');
         if (more.open && !more.contains(event.target)) more.open = false;
       }, true);
-      dates.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !field('local-trip-popup').hidden) {
-          event.stopImmediatePropagation();
-          closeCalendar();
-          field('local-trip-trigger').focus();
-        }
-      });
     }
 
     renderStepNav = function (moveFocus = false) {
@@ -1252,6 +1363,11 @@ const perjadinEditor = (() => {
     }
     onForm = function () {
       originalOnForm();
+      const report = currentReport();
+      const changed = perjadinOrdinary.syncTrips(report);
+      if (changed) { renderKegBody(); buildPv(); }
+      perjadinOrdinary.refresh(report);
+      if (perjadinOrdinary.isC(report)) renderStepNav();
       updateDocumentationTitle();
     };
     autofill = function () {
@@ -1285,6 +1401,8 @@ const perjadinEditor = (() => {
     renderEditor = function () {
       restoring = true;
       try { originalRenderEditor(); } finally { restoring = false; }
+      updateTransport(currentReport());
+      perjadinOrdinary.refresh(currentReport());
       updateEditorDetailsControls();
       updateDocumentationTitle();
       updateDateField();
@@ -1514,24 +1632,34 @@ const perjadinEditor = (() => {
         if (option.value !== '-1' && String(getPeg(option.value).nip) !== String(currentUser.nip)) option.remove();
       }
     };
-    const prepareDocumentation = addDokumentasi;
-    addDokumentasi = async function (event) {
-      if (!working || saving || !event.target.files?.length) return;
+    async function prepareImages(task) {
+      if (!working || saving) return;
       preparingPhotos++;
       updateCommands();
-      try { await prepareDocumentation(event); }
-      catch (error) { toast('Gagal menyiapkan dokumentasi: ' + error.message,'error'); }
+      try { await task(working); }
       finally { preparingPhotos--; updateCommands(); }
+    }
+    const prepareDocumentation = addDokumentasi;
+    addDokumentasi = async function (event) {
+      if (!event.target.files?.length) return;
+      try { await prepareImages(() => prepareDocumentation(event)); }
+      catch (error) { toast('Gagal menyiapkan dokumentasi: ' + error.message,'error'); }
     };
     return {
+      prepareImages,
       drafts: () => [...drafts.values()],
+      openCopy(report) {
+        const copy = {...report,surat_tugas:{},kronologi:{},tanpa_hotel:{aktif:false},realisasi_dari_surat:false};
+        drafts.set(copy.id,copy);
+        open(copy.id);
+      },
       discard: id => {
         drafts.delete(id);
         if (working?.id === id) dirty = false;
       },
       busy: () => saving || preparingPhotos > 0,
       syncSignature,
-      clear: () => { drafts.clear(); working = null; resetValidation(); }
+      clear: () => { drafts.clear(); working = null; resetValidation(); perjadinOrdinary.clearMedia(); }
     };
 })();
 
@@ -1589,7 +1717,7 @@ openReportView = function (id) {
   const foot = document.querySelector('#view-modal-bg .view-modal-foot, #view-modal-bg .view-modal-footer');
   if (!foot || _viewId !== id) return;
   foot.innerHTML = '<button type="button" class="btn view-modal-close">Tutup</button>' +
-    (editablePerjadin() ? '<button type="button" class="btn btn-secondary">Edit laporan</button>' : '') +
+    (editablePerjadin() ? '<button type="button" class="btn preview-outline">Edit laporan</button>' : '') +
     '<button type="button" class="btn local-primary" data-print>' + perjadinDashboard.icon('print') + ' Cetak PDF</button>';
   foot.firstElementChild.onclick = closeReportView;
   if (editablePerjadin()) foot.children[1].onclick = editFromView;

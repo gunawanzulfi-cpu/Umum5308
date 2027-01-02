@@ -2112,19 +2112,21 @@
   .local-travel-grid > .local-travel-wide { grid-column:1 / -1; }
   .local-travel-grid > .local-travel-half { grid-column:span 3; }
   .local-travel-grid > .field > :is(input,select) { width:100%; min-width:0; min-height:36px; padding:6px 9px; }
-  .local-employee .drop-shell {
+  :is(.local-employee,.local-transport) .drop-shell {
     --primary-dk:var(--editor-dark); --primary-lt:var(--editor-tint);
     --ink:#162033; --muted:#52647b; --line:#dbe4ee; --page:var(--editor-field); --paper:#fff;
     --radius-sm:9px; --motion:230ms cubic-bezier(.2,.75,.25,1);
     font-size:12px;
   }
-  .local-employee .drop-trigger {
+  :is(.local-employee,.local-transport) .drop-trigger {
     display:flex; align-items:center; min-height:38px; padding:4px 8px; text-align:start;
     color:#162033; background:var(--editor-field); border:1px solid #dbe4ee; border-radius:var(--radius);
     font:inherit; white-space:nowrap;
   }
-  .local-employee .drop-trigger[aria-expanded="true"] { border-color:#86acd5; }
-  .local-employee .drop-menu { width:100%; max-width:none; }
+  :is(.local-employee,.local-transport) .drop-trigger[aria-expanded="true"] { border-color:#86acd5; }
+  :is(.local-employee,.local-transport) .drop-menu { width:100%; max-width:none; }
+  .local-transport[data-empty] .drop-text { color:#64748b; }
+  .local-transport:has(.drop-trigger[aria-required="true"]) > label::after { content:' *'; color:#b91c1c; }
   .local-employee .drop-shell.is-open .drop-text { visibility:hidden; }
   .local-employee .drop-input {
     position:absolute; inset-block-start:1px; inset-inline-start:1px;
@@ -2316,6 +2318,138 @@ body.modal-open {overflow:hidden}
 .local-editor .modal-bg:not(.on) {pointer-events:none}
 #view-modal-bg .view-modal-foot {gap:8px;flex-wrap:wrap}
 @media print {#perjadin-ui {display:none !important}}
+.local-editor .preview-tugas {
+  padding:15px; border:1px solid var(--ink-200); border-radius:10px; background:#f7faff;
+  display:grid; gap:12px; min-width:0;
+}
+.preview-tugas h3 { font-size:14px; color:var(--navy-800); margin:0; }
+.local-editor .local-travel-grid { --preview-column-gap:12px; column-gap:var(--preview-column-gap); }
+.local-editor .local-travel-grid #jenis-grid { column-gap:var(--preview-column-gap); }
+.local-editor .local-travel-grid > .local-travel-third { grid-column:span 2; min-width:0; }
+.local-editor .local-travel-grid > .local-trip-signature { justify-self:start; }
+.preview-tugas-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--preview-column-gap); }
+.preview-tugas .field { margin:0; }
+.preview-tugas .field label { display:block; }
+.preview-tugas-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.preview-tugas-context { font-size:12px; color:var(--ink-500); }
+#local-realization-label { display:block; font-size:10px; margin-bottom:2px; }
+.local-editor #v-editor #sec-2 :is(.field > input,.field > textarea,#local-trip-trigger,.preview-date-trigger,.jcard) {
+  transition-property:color, transform, box-shadow;
+}
+.preview-date-field { position:relative; min-width:0; }
+.local-editor .btn.preview-date-trigger { display:flex; justify-content:space-between; width:100%; min-height:38px;
+  padding:5px 8px; color:var(--ink-900); background:#f2f5f9; border-color:#dbe4ee; font-size:12px; text-align:left; }
+.preview-date-trigger .icon { width:14px; height:14px; flex:none; color:#52647b; }
+.local-editor .btn.preview-date-trigger[data-empty], .preview-tugas #local-524-nomor::placeholder { color:var(--ink-500); }
+.preview-tugas #local-524-nomor { width:100%; min-height:38px; }
+.local-editor .local-calendar-popup.preview-floating {
+  position:fixed; inset:auto; z-index:75; margin:0; width: min(282px,calc(100vw - 16px)); padding:8px;
+  overflow:auto; overscroll-behavior:contain; font-size:12px;
+}
+.preview-floating .trip-head { margin-bottom:5px; }
+.preview-floating .trip-head button { min-width:27px; min-height:27px; }
+.preview-floating .trip-week { margin-bottom:3px; }
+.preview-floating .trip-days { grid-template-rows:none; grid-auto-rows:27px; }
+.preview-floating .trip-day { min-height:27px; padding:2px 1px 5px; }
+.preview-floating .trip-day.is-busy::after { bottom:2px; width:4px; height:4px; }
+.preview-floating .trip-legend { margin-top:5px; }
+.preview-floating .preview-calendar-footer { position:sticky; bottom:-8px; background:#fff; }
+.preview-calendar-footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.preview-calendar-footer .trip-note { flex:1; }
+.preview-calendar-save { display:inline-flex; align-items:center; justify-content:center; min-height:28px;
+  padding:3px 8px; border:1px solid #066fd1; border-radius:6px; background:#066fd1; color:white; font-size:11px; font-weight:600; cursor:pointer; }
+.preview-calendar-save:disabled { opacity:.45; cursor:default; }
+.trip-calendar .trip-day.preview-unpicked:not(.is-busy) { background:#e4eaf2; color:#516278; }
+.trip-calendar .trip-day.preview-picked { background:#066fd1; color:#fff; border-color:#066fd1; }
+.trip-calendar .trip-day[aria-disabled='true']:not(.is-busy) { opacity:.5; cursor:not-allowed; }
+.preview-surat-block { padding:12px; border:1px solid #d7e4f4; border-radius:8px; background:#fff; display:grid; gap:9px; }
+.preview-surat-block h4 { font-size:13px; color:var(--navy-800); }
+.preview-surat-block textarea { min-height:64px; }
+.preview-chronology-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+.preview-difference { flex:1; min-width:0; color:#8a4708; font-size:12px; }
+.preview-chronology-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.preview-chronology-fields details { min-width:0; align-self:start; border:1px solid #d7e4f4; border-radius:8px; }
+.preview-chronology-fields summary { padding:8px 10px; color:#054ea0; font-size:12px; font-weight:600; cursor:pointer; }
+.preview-chronology-fields details > .field { padding:0 8px 8px; }
+.preview-evidence-picker { display:flex; align-items:center; gap:8px; min-height:64px; padding:8px;
+  background:#f2f5f9; border:1px solid #dbe4ee; border-radius:8px; }
+.preview-evidence-picker .btn { min-height:32px; padding:4px 9px; font-size:12px; }
+#local-524-evidence-status { font-size:11px; color:var(--ink-700); }
+.preview-evidence-list { display:grid; gap:5px; margin:6px 0 0; padding:0; list-style:none; }
+.preview-evidence-item { display:flex; align-items:center; gap:8px; border:1px solid #e0e7ef; border-radius:6px; padding:3px 5px; font-size:11px; }
+.preview-evidence-item img { width:34px; height:27px; object-fit:contain; }
+.preview-evidence-item span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.preview-evidence-item button { flex:none; width:24px; height:24px; border:0; border-radius:4px; color:#9e2727; background:#fff0f0; }
+.preview-tugas .field .preview-toggle-label { display:flex; width:max-content; align-items:center; gap:8px; font-weight:600; cursor:pointer; }
+.preview-toggle-label input { accent-color:#066fd1; width:15px; height:15px; }
+.preview-nights { display:flex; flex-wrap:wrap; gap:6px 8px; }
+.preview-night { display:inline-flex; align-items:center; gap:4px; min-height:30px; padding:4px 9px; border:1px solid #c7d8e9;
+  border-radius:8px; background:#f2f5f9; color:var(--ink-700); font:inherit; font-size:12px; cursor:pointer; }
+.preview-night:hover { border-color:#066fd1; }
+.preview-night[aria-pressed='true'] { background:#ecf8ef; color:#166534; border-color:#b9dec4; }
+.preview-night[aria-pressed='true']:hover { background:#e2f3e7; border-color:#94cda3; }
+.preview-night[aria-pressed='false'] .preview-night-mark { visibility:hidden; }
+.preview-days { min-width:0; flex:0 1 auto; }
+.preview-days-list { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:5px; }
+.preview-days-list .btn { min-height:30px; padding:4px 8px; font-size:12px; }
+.local-editor .preview-days-list .btn.is-complete { color:#166534; background:#ecf8ef; border-color:#b9dec4; }
+.local-editor .preview-days-list .btn[aria-pressed='true'], .local-editor #keg-list .keg-card-no {
+  color:#fff; border-color:#066fd1; background:#066fd1;
+}
+.preview-days + .keg-add-btn { flex:none; }
+#sec-5 > .local-field-note { padding:5px 16px 0; }
+.preview-trip-automatic { color:#8a4708; background:#fff4dd; }
+.local-editor .btn.preview-outline, .local-editor .view-modal-foot .btn.preview-outline {
+  background:#fff; border-color:#066fd1; color:#054ea0;
+}
+.local-editor .btn.preview-outline:hover { background:#eaf2fe; border-color:#054ea0; }
+.preview-pdf-dialog { color:#162033; width:min(930px, calc(100vw - 48px)); max-width:none; height:min(835px, calc(100vh - 36px)); max-height:none;
+  border:1px solid #d9e3ef; border-radius:12px; padding:0; margin:auto; overflow:hidden; }
+.preview-pdf-dialog[open] { display:flex; flex-direction:column; }
+.preview-pdf-dialog::backdrop { background:#112c4890; }
+.preview-pdf-head { background:var(--dashboard-heading-fill); padding:14px 17px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.preview-pdf-head h2 { font-size:16px; }
+.preview-pdf-tabs { display:flex; gap:7px; padding:10px 17px; border-bottom:1px solid var(--ink-200); }
+.local-editor .preview-pdf-tabs .btn[aria-pressed='true'] { color:#fff; background:#066fd1; border-color:#066fd1; }
+.local-editor .preview-pdf-tabs .btn[aria-pressed='true']:hover { background:#054ea0; border-color:#054ea0; }
+.local-editor .preview-pdf-close { width:34px; min-height:34px; padding:0; }
+.preview-pdf-frame { flex:1; min-height:0; border:0; width:100%; display:block; background:#edf1f6; }
+.preview-pdf-footer { border-top:1px solid var(--ink-200); padding:10px 17px; display:flex; justify-content:space-between; gap:12px; align-items:center; }
+.preview-pdf-footer p { font-size:12px; color:var(--ink-500); }
+@media screen { .local-editor #v-editor.on { padding-bottom:calc(var(--perjadin-action-height, 76px) + 24px); } }
+.local-editor #sec-1 { scroll-margin-bottom:calc(var(--perjadin-action-height, 76px) + 16px); }
+.local-editor .local-more-menu .preview-outline { display:flex; align-items:center; justify-content:flex-start; gap:8px; }
+.local-more-menu svg { width:15px; height:15px; flex:none; }
+.local-editor .keg-card-act[data-detail-action="edit"] { background:white; color:#066fd1; border-color:#066fd1; }
+.local-editor .keg-card-act[data-detail-action="edit"]:hover { background:#eaf3ff; }
+.local-editor .keg-card-act[data-detail-action="delete"] { background:white; color:#b91c1c; border-color:#b91c1c; }
+.local-editor .keg-card-act[data-detail-action="delete"]:hover { background:#fff1f1; }
+.preview-pdf-footer .pdf-actions { display:flex; gap:8px; }
+.perjadin-print-frame { position:fixed; width:1px; height:1px; border:0; inset:auto 0 0 auto; opacity:0; pointer-events:none; }
+@media (max-width:660px) {
+  .local-editor .local-travel-grid > .local-travel-third { grid-column:span 1; }
+  .local-editor .local-travel-grid > .local-trip-signature { grid-column:1/-1; }
+  .preview-tugas-grid, .preview-chronology-fields { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .local-editor #sec-5 .card-h { flex-wrap:wrap; }
+  .preview-days { order:1; width:100%; flex:auto; }
+  .preview-days-list { justify-content:flex-start; }
+  .preview-pdf-dialog { width:calc(100vw - 16px); height:calc(100dvh - 16px); }
+  .preview-pdf-tabs { flex-wrap:wrap; gap:4px; padding:7px 10px; }
+  .preview-pdf-tabs .btn { min-height:32px; padding:4px 8px; font-size:11px; }
+  .preview-pdf-footer { flex-wrap:wrap; padding:8px 10px; }
+  .preview-pdf-footer .pdf-actions { margin-inline-start:auto; }
+  .local-editor .local-commands { grid-template-columns:auto minmax(0,1fr); }
+  .local-editor .local-commands .local-save-status { grid-row:1; grid-column:2; text-align:end; }
+  .local-editor .local-commands > div { grid-column:1/-1; grid-row:2; flex-wrap:wrap; }
+}
+@media (max-width:360px) {
+  .local-editor #bottom-action-bar { padding-inline:8px; }
+  .local-editor .local-commands > div { gap:5px; }
+  .local-editor .local-commands > div .btn { padding-inline:6px; }
+  .local-editor .local-commands #local-print-report { font-size:12px; }
+}
+
+
 </style>
 </head>
 <body>
@@ -2883,6 +3017,10 @@ body.modal-open {overflow:hidden}
   .copy-confirm { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .copy-confirm p { margin-bottom: 8px; }
   .copy-error { color: #9e2727; margin-top: 8px; }
+  .button.preview-outline { background:#fff; color:#054ea0; border-color:#066fd1; }
+  .button.preview-outline:hover:not(:disabled) { background:#eaf2fe; border-color:#054ea0; }
+  #copy-calendar .trip-day.preview-unpicked:not(.is-busy) { background:#e4eaf2; color:#516278; }
+  #copy-calendar .trip-day.preview-picked { background:#066fd1; border-color:#066fd1; color:#fff; }
   .button.danger { background: #aa2525; border-color: #aa2525; color: #fff; }
   .button.danger:hover:not(:disabled) { background: #851b1b; border-color: #851b1b; }
   .trash-list { padding: 0; list-style: none; }
@@ -3017,6 +3155,8 @@ body.modal-open {overflow:hidden}
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2"/></symbol>
+    <symbol id="i-document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></symbol>
   </defs>
 </svg>
 <header class="header">
@@ -3620,7 +3760,7 @@ body.modal-open {overflow:hidden}
     <h3 id="modal-title">Konfirmasi</h3>
     <p id="modal-body">Yakin ingin melanjutkan?</p>
     <div class="btn-row">
-      <button class="btn btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn btn-secondary preview-outline" onclick="closeModal()">Batal</button>
       <button class="btn btn-primary" id="modal-ok">Ya, lanjutkan</button>
     </div>
   </div>
@@ -3705,7 +3845,7 @@ body.modal-open {overflow:hidden}
 
     <div class="keg-modal-foot">
       <div class="btn-row" style="justify-content:flex-end">
-        <button class="btn btn-secondary" onclick="closeKegModal()">Batal</button>
+        <button class="btn preview-outline" onclick="closeKegModal()">Batal</button>
         <button class="btn btn-primary" id="keg-modal-save" onclick="saveKegModal()">Simpan baris</button>
       </div>
     </div>
@@ -3961,6 +4101,13 @@ function syncReportPhotoUrls(localReport, serverReport) {
         if (s.fileId) d.fileId = s.fileId;
       }
     });
+  }
+  const savedEvidence = new Map((serverReport.kronologi?.bukti || []).map(photo => [photo.id,photo]));
+  for (const photo of localReport.kronologi?.bukti || []) {
+    const saved = photo.id && savedEvidence.get(photo.id);
+    if (!saved?.fileId) continue;
+    photo.fileId = saved.fileId;
+    delete photo.dataUrl;
   }
 }
 
@@ -5044,10 +5191,10 @@ function renderKegBody() {
         <span class="keg-card-no">${i+1}</span>
         <span class="keg-card-time">${waktu}</span>
         <div class="spacer"></div>
-        <button class="keg-card-act" onclick="event.stopPropagation();openKegModal(${i})" title="Edit baris" aria-label="Edit baris">
+        <button type="button" class="keg-card-act" data-detail-action="edit" onclick="event.stopPropagation();openKegModal(${i})" title="Edit baris" aria-label="Edit baris">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
-        <button class="keg-card-act keg-card-del" onclick="event.stopPropagation();delKeg(${i})" title="Hapus baris" aria-label="Hapus baris">
+        <button type="button" class="keg-card-act keg-card-del" data-detail-action="delete" onclick="event.stopPropagation();delKeg(${i})" title="Hapus baris" aria-label="Hapus baris">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
         </button>
       </div>
@@ -5070,10 +5217,11 @@ function delKeg(i) {
   const r = currentReport(); if (!r) return;
   openModal('Hapus baris kegiatan', 'Hapus baris kegiatan nomor ' + (i + 1) + '? Tindakan ini tidak bisa dibatalkan.', function () {
     const rr = currentReport(); if (!rr || !rr.kegiatan) return;
-    rr.kegiatan.splice(i, 1);
+    const removed = rr.kegiatan.splice(i, 1)[0];
+    if (removed?.perjalanan_otomatis) (rr.perjalanan_dikecualikan ||= []).push(removed.perjalanan_otomatis);
     rr.updated = Date.now(); persist(); renderKegBody(); buildPv(); renderStepNav();
     toast('Baris kegiatan dihapus');
-  }, 'Ya, hapus');
+  }, 'Ya, hapus', {destructive:true});
 }
 
 // ── MODAL ──
@@ -5088,6 +5236,7 @@ function _kegItems(text) {
 // Susun item kembali ke textarea: bila >=2 item, beri bullet "• " per baris.
 function openKegModal(idx) {
   const r = currentReport(); if (!r) return;
+  const scroll = { top:window.scrollY, left:window.scrollX };
   if (!Array.isArray(r.kegiatan)) r.kegiatan = [];
   _kegEditIdx = (typeof idx === 'number') ? idx : -1;
 
@@ -5129,19 +5278,26 @@ function openKegModal(idx) {
     document.getElementById('keg-modal-save').textContent = 'Simpan baris';
   }
   window._kegLastFocus = document.activeElement;   // #5: simpan pemicu untuk restore fokus
+  window._kegLastScroll = scroll;
   document.getElementById('keg-modal-bg').classList.add('on');
   document.body.classList.add('modal-open');   // #2: kunci scroll background
-  if (mas) setTimeout(() => mas.focus(), 50);
+  if (mas) setTimeout(() => {
+    if (document.getElementById('keg-modal-bg').classList.contains('on')) mas.focus({preventScroll:true});
+  }, 50);
 }
 
 function closeKegModal() {
+  perjadinOrdinary.closePicker();
   document.getElementById('keg-modal-bg').classList.remove('on');
   document.body.classList.remove('modal-open');   // #2: buka kembali scroll
   _kegEditIdx = -1;
   // #5: kembalikan fokus ke elemen pemicu (aksesibilitas keyboard/screen-reader)
-  if (window._kegLastFocus && document.contains(window._kegLastFocus)) {
-    try { window._kegLastFocus.focus(); } catch (_) {}
-  }
+  const previous = window._kegLastFocus;
+  const fallback = document.querySelector('#sec-5 .keg-add-btn');
+  if (previous?.matches('button, input, select, textarea, [tabindex]') && previous.isConnected) previous.focus({preventScroll:true});
+  else fallback?.focus({preventScroll:true});
+  if (window._kegLastScroll) window.scrollTo({...window._kegLastScroll,behavior:'instant'});
+  window._kegLastScroll = null;
   window._kegLastFocus = null;
 }
 
@@ -5178,6 +5334,7 @@ function saveKegModal(details = {}) {
     r.kegiatan.push(row);
     toast('Baris ditambahkan ✓');
   }
+  perjadinOrdinary.sortRows(r);
   r.updated = Date.now();
   persist(); renderKegBody(); buildPv(); renderStepNav();
   closeKegModal();
@@ -5980,7 +6137,7 @@ async function buildPerjadinDocDef(r) {
     } else {
       bodyC.push([{ text: 'Belum ada kegiatan', colSpan: 2, alignment: 'center', color: '#999', margin: [0, 6, 0, 6] }, {}]);
     }
-    kegBlock = { table: { headerRows: 1, widths: [18, '*'], body: bodyC }, layout: _kegLayout(), margin: [-14, 0, -14, 0] };
+    kegBlock = { table: { headerRows: 1, widths: [18, '*'], body: bodyC }, layout: _kegLayout() };
   } else {
     var body = [[
       { text: 'No', style: 'th' }, { text: 'Waktu', style: 'th' },
@@ -5997,7 +6154,7 @@ async function buildPerjadinDocDef(r) {
     } else {
       body.push([{ text: 'Belum ada kegiatan', colSpan: 4, alignment: 'center', color: '#999', margin: [0, 6, 0, 6] }, {}, {}, {}]);
     }
-    kegBlock = { table: { headerRows: 1, widths: [18, 50, '*', '*'], body: body }, layout: _kegLayout(), margin: [-14, 0, -14, 0] };
+    kegBlock = { table: { headerRows: 1, widths: [18, 50, '*', '*'], body: body }, layout: _kegLayout() };
   }
 
   function pdfIdCell(row) {
@@ -6028,8 +6185,8 @@ async function buildPerjadinDocDef(r) {
       ], margin: [10, 0, 0, 0] }
     ] },
     { canvas: [
-      { type: 'line', x1: 0, y1: 6, x2: 487, y2: 6, lineWidth: 2, lineColor: '#003366' },
-      { type: 'line', x1: 0, y1: 8.5, x2: 487, y2: 8.5, lineWidth: 0.6, lineColor: '#003366' }
+      { type: 'line', x1: 0, y1: 6, x2: 515.9, y2: 6, lineWidth: 2, lineColor: '#003366' },
+      { type: 'line', x1: 0, y1: 8.5, x2: 515.9, y2: 8.5, lineWidth: 0.6, lineColor: '#003366' }
     ], margin: [0, 0, 0, 12] },
 
     { text: 'LAPORAN PERJALANAN DINAS', style: 'docTitle' },
@@ -6073,7 +6230,7 @@ async function buildPerjadinDocDef(r) {
 
   return {
     pageSize: 'A4',
-    pageMargins: [50, 72, 50, 50],
+    pageMargins: [39.69, 72, 39.69, 45.35],
     info: { title: _pdfFilename(r).replace(/\.pdf$/, '') },  // judul tab preview = nama file unduhan
     footer: function (cur, total) { return { text: 'Halaman ' + cur + ' dari ' + total, alignment: 'center', fontSize: 8, color: '#999', margin: [0, 8, 0, 0] }; },
     defaultStyle: { fontSize: 10.5, lineHeight: 1.25, color: '#111' },
@@ -6311,8 +6468,8 @@ function escHtml(s) {
 function escAttr(s) { return escHtml(s); }
 function escHtmlBr(s) { return escHtml(s).replace(/\n/g, '<br>'); }
 
-function buildPv() {
-  const r = currentReport(); if (!r) return;
+function buildPv(r = currentReport(), pv = document.getElementById('pv-area')) {
+  if (!r) return;
   const peg = getPeg(r.pegawai_idx);
   const jd = JENIS_MAP[r.jenis] || JENIS_MAP.a;
   const today = new Date().toISOString().slice(0,10);
@@ -6324,8 +6481,8 @@ function buildPv() {
           <td style="text-align:center;vertical-align:top;padding-top:5px">${i+1}</td>
           <td style="padding:5px 8px">
             <div style="margin-bottom:3px"><strong>Tanggal:</strong> ${k.tgl ? fmtTgl(k.tgl) : '—'}</div>
-            <div style="margin-bottom:3px"><strong>Uraian kegiatan / masalah yang ditemukan:</strong><br>${escHtmlBr(k.mas) || '—'}</div>
-            <div><strong>Solusi / tindak lanjut:</strong><br>${escHtmlBr(k.sol) || '—'}</div>
+            <div style="margin-bottom:3px"><strong>Uraian kegiatan / masalah yang ditemukan:</strong><br class="pv-keg-label-break"> ${escHtmlBr(k.mas) || '—'}</div>
+            <div><strong>Solusi / tindak lanjut:</strong><br class="pv-keg-label-break"> ${escHtmlBr(k.sol) || '—'}</div>
           </td>
         </tr>`).join('')
       : '<tr><td colspan="2" style="text-align:center;color:#999;padding:10px">Belum ada kegiatan</td></tr>';
@@ -6360,7 +6517,6 @@ function buildPv() {
   }
   if (optionalHtml) optionalHtml = `<div class="pv-page-break"></div>${optionalHtml}`;
 
-  const pv = document.getElementById('pv-area');
   pv.innerHTML = `<div class="pv-card">
     <div class="kop">
       <img class="kop-logo" src="${document.querySelector('.topbar-logo img').src}" alt="">
@@ -6414,7 +6570,7 @@ function buildPv() {
         ${d.caption ? `<div class="pv-dok-cap">${escHtml(d.caption)}</div>` : ''}
       </div>`).join('')}</div>
   </div>` : ''}`;
-  updateJenisWarning();
+  if (pv.id === 'pv-area') updateJenisWarning();
 }
 
 // ====== EXPORT / IMPORT ======
@@ -7587,7 +7743,8 @@ window.addEventListener('online', function() {
 
 // ====== INIT ======
 </script>
-<script src="./dashboard.js?v=perjadin-warna-modal"></script>
-<script src="./editor.js?v=perjadin-warna-modal"></script>
+<script src="./dashboard.js?v=perjadin-524111"></script>
+<script src="./perjadin-524111.js?v=perjadin-524111"></script>
+<script src="./editor.js?v=perjadin-524111"></script>
 </body>
 </html>

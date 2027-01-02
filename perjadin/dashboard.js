@@ -124,21 +124,25 @@ const perjadinDashboard = (() => {
       (report.endDate || report.date).slice(0,7) >= month;
   }
 
-  function tripCalendar(root, { start = '', end = '', anchor, ranged, bookings, change }) {
+  function tripCalendar(root, { start = '', end = '', anchor, ranged, bookings, change, confirm = false, dim = confirm, min = '', max = '' }) {
     const names = { a: 'Translok', b: 'Supervisi', c: 'Perjadin Biasa' };
     const monthFormatter = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     const dayFormatter = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     let month = new Date((start || anchor || new Date().toISOString().slice(0, 10)).slice(0, 7) + '-01T00:00:00Z');
     const options = root.ownerDocument;
     root.classList.add('trip-calendar');
+    const reserved = () => bookings?.() || [];
+    const noteMarkup = '<div class="trip-note" role="status"></div>';
     root.innerHTML = '<div class="trip-head"><button type="button" data-trip-nav="-1" aria-label="Bulan sebelumnya">‹</button>' +
       '<strong data-trip-month aria-live="polite"></strong><button type="button" data-trip-nav="1" aria-label="Bulan berikutnya">›</button></div>' +
       '<div class="trip-week" aria-hidden="true"><span>Sen</span><span>Sel</span><span>Rab</span><span>Kam</span><span>Jum</span><span>Sab</span><span>Min</span></div>' +
-      '<div class="trip-days" aria-label="Tanggal perjalanan"></div><div class="trip-legend">' +
+      '<div class="trip-days" aria-label="Tanggal perjalanan"></div>' + (bookings ? '<div class="trip-legend">' +
       Object.entries(names).map(([key, label]) => '<span><i data-trip-kind="' + key + '"></i>' + label + '</span>').join('') +
-      '</div><div class="trip-note" role="status"></div>';
+      '</div>' : '') + (confirm ? '<div class="preview-calendar-footer">' + noteMarkup +
+        '<button type="button" data-trip-save class="preview-calendar-save">Simpan</button></div>' : noteMarkup);
     const days = root.querySelector('.trip-days');
     const note = root.querySelector('.trip-note');
+    const save = root.querySelector('[data-trip-save]');
     const isoDate = day => day.toISOString().slice(0, 10);
     function setNote(message, error = false) {
       note.textContent = message;
@@ -149,17 +153,19 @@ const perjadinDashboard = (() => {
       root.querySelector('[data-trip-month]').textContent = monthFormatter.format(month);
       const firstWeekday = (month.getUTCDay() + 6) % 7;
       const last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0)).getUTCDate();
-      const available = bookings();
+      const available = reserved();
       days.replaceChildren();
       for (let index = 0; index < firstWeekday; index++) days.append(options.createElement('span'));
       for (let n = 1; n <= last; n++) {
         const day = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), n));
         const key = isoDate(day);
         const trip = available.find(item => item.start <= key && item.end >= key);
+        const outOfRange = (min && key < min) || (max && key > max);
         const button = options.createElement('button');
         const chosen = Boolean(start && key >= start && key <= (end || start));
         button.type = 'button';
-        button.className = 'trip-day' + (chosen ? ' is-picked' : '') + (trip ? ' is-busy' : '');
+        button.className = 'trip-day' + (chosen ? ' is-picked' : '') + (trip ? ' is-busy' : '') +
+          (dim && start ? chosen ? ' preview-picked' : ' preview-unpicked' : '');
         button.textContent = n;
         button.dataset.tripDate = key;
         button.setAttribute('aria-pressed', chosen);
@@ -169,17 +175,26 @@ const perjadinDashboard = (() => {
           button.setAttribute('aria-disabled', 'true');
           button.title = names[trip.type] + ' · ' + trip.title;
           button.setAttribute('aria-label', label + ', terpakai. ' + button.title);
+        } else if (outOfRange) {
+          button.setAttribute('aria-disabled', 'true');
+          button.title = 'Tanggal di luar rentang realisasi.';
+          button.setAttribute('aria-label', label + ', di luar rentang realisasi');
         } else button.setAttribute('aria-label', label);
         days.append(button);
       }
+      if (save) save.disabled = !start || !end || Boolean((min && start < min) || (max && end > max));
       if (selected) days.querySelector('[data-trip-date="' + selected + '"]')?.focus({ preventScroll: true });
     }
     function describe() {
-      return start ? (ranged && !end ? 'Berangkat ' + dayFormatter.format(new Date(start)) + ' · pilih tanggal kembali' :
+      return start ? (ranged && !end ? dayFormatter.format(new Date(start)) + ' · pilih tanggal akhir' :
         dayFormatter.format(new Date(start)) + (end !== start ? ' – ' + dayFormatter.format(new Date(end)) : '')) :
-        (ranged ? 'Pilih tanggal berangkat dan kembali.' : 'Pilih tanggal perjalanan.');
+        (ranged ? 'Pilih tanggal mulai dan akhir.' : 'Pilih tanggal.');
     }
     root.onclick = event => {
+      if (event.target.closest('[data-trip-save]')) {
+        if (!save.disabled) change(start, end);
+        return;
+      }
       const nav = event.target.closest('[data-trip-nav]');
       if (nav) {
         month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + Number(nav.dataset.tripNav), 1));
@@ -190,12 +205,12 @@ const perjadinDashboard = (() => {
       if (!button) return;
       const day = button.dataset.tripDate;
       if (button.hasAttribute('aria-disabled')) {
-        setNote('Tanggal sudah terpakai · ' + button.title, true);
+        setNote(button.classList.contains('is-busy') ? 'Tanggal sudah terpakai · ' + button.title : button.title, true);
         return;
       }
       const choosingEnd = ranged && start && !end && day >= start;
       if (choosingEnd) {
-        const clash = bookings().find(trip => trip.start <= day && trip.end >= start);
+        const clash = reserved().find(trip => trip.start <= day && trip.end >= start);
         if (clash) {
           setNote('Rentang bertabrakan dengan ' + names[clash.type] + ' · ' + clash.title, true);
           return;
@@ -207,7 +222,7 @@ const perjadinDashboard = (() => {
       }
       render();
       setNote(describe());
-      change(start, end);
+      if (!confirm) change(start, end);
     };
     render();
     setNote(describe());
@@ -300,7 +315,7 @@ const perjadinDashboard = (() => {
       function renderOptions(query = '') {
         const normalized = query.trim().toLocaleLowerCase('id');
         const matches = Array.from(select.options).filter(option => (
-          !normalized || (option.value && !option.hasAttribute('data-placeholder') && option.textContent.toLocaleLowerCase('id').includes(normalized))
+          !option.hidden && (!normalized || (option.value && !option.hasAttribute('data-placeholder') && option.textContent.toLocaleLowerCase('id').includes(normalized)))
         ));
         list.replaceChildren(...matches.map(option => {
           const item = document.createElement('button');
@@ -1363,9 +1378,9 @@ const perjadinDashboard = (() => {
     let start = '', end = '';
     showDialog('Salin laporan', '<p class="copy-summary">' + encode(row.employee) + ' · ' + types[row.type].name + '</p>' +
       '<div id="copy-calendar"></div><p id="copy-error" class="copy-error" role="alert"></p>' +
-      '<div class="dialog-actions" id="copy-actions"><button type="button" class="button" id="copy-cancel">Batal</button><button type="button" class="button primary" id="copy-save" disabled>Simpan</button></div>' +
-      '<div id="copy-confirm" class="copy-confirm" hidden><p id="copy-summary"></p><div class="dialog-actions"><button type="button" class="button" id="copy-back">Kembali</button>' +
-      '<button type="button" class="button primary" id="copy-confirm-save">Ya, simpan</button></div></div>', 'copy-report');
+      '<div class="dialog-actions" id="copy-actions"><button type="button" class="button preview-outline" id="copy-cancel">Batal</button><button type="button" class="button primary" id="copy-save" disabled>' + (row.type === 'c' ? 'Lanjut' : 'Simpan') + '</button></div>' +
+      '<div id="copy-confirm" class="copy-confirm" hidden><p id="copy-summary"></p><div class="dialog-actions"><button type="button" class="button preview-outline" id="copy-back">Kembali</button>' +
+      '<button type="button" class="button primary" id="copy-confirm-save">' + (row.type === 'c' ? 'Buka editor' : 'Ya, simpan') + '</button></div></div>', 'copy-report');
     const calendar = get('copy-calendar');
     const setConfirmation = show => {
       get('copy-confirm').hidden = !show;
@@ -1373,7 +1388,7 @@ const perjadinDashboard = (() => {
       calendar.inert = show;
       (show ? get('copy-back') : get('copy-save')).focus();
     };
-    tripCalendar(calendar, {anchor:row.date, ranged:row.type === 'c', bookings:() => perjadinBookings({...source,id:null}), change(first,last) {
+    tripCalendar(calendar, {anchor:row.date, ranged:row.type === 'c', dim:row.type === 'c', bookings:() => perjadinBookings({...source,id:null}), change(first,last) {
       start = first; end = last;
       get('copy-save').disabled = !end;
       get('copy-error').textContent = '';
@@ -1381,7 +1396,8 @@ const perjadinDashboard = (() => {
     get('copy-cancel').onclick = () => dialog.close();
     get('copy-back').onclick = () => setConfirmation(false);
     get('copy-save').onclick = () => {
-      get('copy-summary').textContent = 'Simpan salinan pada ' + dateRangeLabel(start,end) + '?';
+      get('copy-summary').textContent = row.type === 'c' ? 'Lanjut ke editor untuk mengisi Surat Tugas salinan pada ' + dateRangeLabel(start,end) + '?' :
+        'Simpan salinan pada ' + dateRangeLabel(start,end) + '?';
       setConfirmation(true);
     };
     get('copy-confirm-save').onclick = async event => {
@@ -1393,6 +1409,11 @@ const perjadinDashboard = (() => {
       if (copy.kegiatan.some(item => row.type === 'c' && item.tgl && (item.tgl < start || item.tgl > end))) {
         get('copy-error').textContent = 'Rentang baru terlalu pendek untuk rincian kegiatan.';
         setConfirmation(false);
+        return;
+      }
+      if (row.type === 'c') {
+        dialog.close();
+        perjadinEditor.openCopy(copy);
         return;
       }
       dialog.dataset.saving = 'true';
