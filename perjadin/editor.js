@@ -1417,8 +1417,13 @@ const perjadinEditor = (() => {
     function leaveThrough(view) {
       if (saving) return;
       if (preparingPhotos) { toast('Tunggu hingga foto selesai diproses.', 'warn'); return; }
-      openModal('Kembali dari editor?', dirty ? 'Isian sementara dapat dilanjutkan lewat menu Laporan.' : 'Anda akan meninggalkan editor laporan.',
-        () => setView(view), 'Ya, kembali');
+      let message = 'Anda akan meninggalkan editor laporan.';
+      if (dirty) {
+        message = officialSaved
+          ? 'Dasbor akan membuka versi terakhir yang tersimpan. Isian sementara dapat dilanjutkan lewat menu Laporan.'
+          : 'Isian sementara dapat dilanjutkan lewat menu Laporan.';
+      }
+      openModal('Kembali dari editor?', message, () => setView(view), 'Ya, kembali');
     }
     leaveEditorToDash = () => leaveThrough('dash');
     navTo = view => working && view !== 'editor' ? leaveThrough(view) : originalNavTo(view);
@@ -1550,19 +1555,20 @@ const perjadinEditor = (() => {
       }
     }
 
-    function open(id) {
+    function open(id, { resume = false } = {}) {
       if (!editablePerjadin() || saving || preparingPhotos) return;
-      const saved = state.reports.find(row => row.id === id && !row.deleted);
-      working = drafts.get(id) || (saved ? structuredClone(saved) : null);
-      if (id && !working) { toast('Laporan tidak ditemukan.', 'error'); return; }
-      if (!working) {
-        working = newReportObj();
-        if (currentUser?.role === 'pegawai' && currentUser.nip) {
-          working.pegawai_idx = state.pegawai.findIndex(pegawai => String(pegawai.nip) === String(currentUser.nip));
-        }
+      const saved = savedPerjadinReport(id);
+      const draft = resume ? drafts.get(id) : null;
+      if (id && !(resume ? draft : saved)) {
+        toast(resume ? 'Isian sementara tidak ditemukan.' : 'Laporan tidak ditemukan.', 'error');
+        return;
+      }
+      working = draft || (saved ? structuredClone(saved) : newReportObj());
+      if (!id && currentUser?.role === 'pegawai' && currentUser.nip) {
+        working.pegawai_idx = state.pegawai.findIndex(pegawai => String(pegawai.nip) === String(currentUser.nip));
       }
       officialSaved = Boolean(saved);
-      dirty = drafts.has(id) || Boolean(saved && saved.status !== 'final');
+      dirty = Boolean(draft || (saved && saved.status !== 'final'));
       saveError = '';
       editorDetailsState = portalOn() && !hasPerjadinDetails() ? 'loading' : '';
       activeSection = 2;
@@ -1648,10 +1654,11 @@ const perjadinEditor = (() => {
     return {
       prepareImages,
       drafts: () => [...drafts.values()],
+      resumeDraft: id => open(id,{resume:true}),
       openCopy(report) {
         const copy = {...report,surat_tugas:{},kronologi:{},tanpa_hotel:{aktif:false},realisasi_dari_surat:false};
         drafts.set(copy.id,copy);
-        open(copy.id);
+        open(copy.id,{resume:true});
       },
       discard: id => {
         drafts.delete(id);

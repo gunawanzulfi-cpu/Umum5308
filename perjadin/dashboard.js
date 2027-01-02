@@ -1482,7 +1482,7 @@ const perjadinDashboard = (() => {
     } else if (panel === 'logout') openModal('Keluar?', 'Sesi PERJADIN akan ditutup.', doLogout, 'Keluar');
     else if (target?.dataset.resume) {
       dialog.close();
-      openReportEditable(target.dataset.resume);
+      perjadinEditor.resumeDraft(target.dataset.resume);
     } else if (id) {
       const row = reports.find(item => item.id === id && !item.deleted);
       if (!row) return;
